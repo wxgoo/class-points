@@ -109,7 +109,7 @@ th{background:#fff0f5;color:#ff6b9d}
   <tr><td>积分管理页看不到礼物</td><td>在管理后台「奖品管理」添加奖品并设所需积分、库存</td></tr>
   <tr><td>教师手机扫码打不开站点</td><td>手机和电脑需在同一局域网；重装 setup 放行防火墙 TCP 3000-3100；校园网关掉 AP 隔离</td></tr>
   <tr><td>二维码 IP / 端口不对</td><td>看安装目录 ip.txt（实际端口也写入 port.txt）；多网卡时用环境变量 CLASS_POINTS_IP 指定，起始端口用 CLASS_POINTS_PORT 指定</td></tr>
-  <tr><td>忘记管理密码</td><td>数据重要请保留 class_points.db 后联系重置；删库会连同名单积分一起清空</td></tr>
+  <tr><td>忘记管理密码</td><td>在本机浏览器打开 http://127.0.0.1:实际端口/admin 点「忘记管理密码？」→ 一键重置为 1234，或双击桌面「重置管理密码」快捷方式；无需删库，学生数据完整保留</td></tr>
   <tr><td>还原卡环境数据丢失</td><td>务必把程序装到 D 盘（setup 里改路径），程序和数据库都在 D 盘不还原</td></tr>
 </table>
 

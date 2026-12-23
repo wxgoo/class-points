@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Multipart, Path, Query, State},
+    extract::{ConnectInfo, Multipart, Path, Query, State},
     body::Body,
     http::{HeaderMap, Method, Request, StatusCode},
     middleware::{self, Next},
@@ -221,6 +221,7 @@ async fn admin_auth_middleware(
     // 无需登录就能访问的路径
     let public = path == "/api/admin/login"
         || path == "/api/admin/status"
+        || path == "/api/admin/reset_password"
         // 所有页面本身公开（页面内的写操作接口已单独鉴权；管理后台页面有登录遮罩）
         || method == Method::GET && (path == "/"
             || path == "/display" || path == "/admin" || path == "/report"
@@ -590,6 +591,27 @@ async fn api_admin_change_password(
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// 忘记管理密码：仅允许本机（127.0.0.1 / ::1）重置为默认密码，局域网设备不可调用
+async fn api_admin_reset_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !peer.ip().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('admin_password',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![DEFAULT_ADMIN_PASSWORD],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    drop(conn);
+    // 重置后使所有已登录会话失效
+    state.admin_sessions.lock().unwrap().clear();
+    log_line("管理密码已在本机重置为默认密码");
+    Ok(Json(serde_json::json!({ "ok": true, "password": DEFAULT_ADMIN_PASSWORD })))
 }
 
 async fn report_page() -> Html<String> {
@@ -1684,6 +1706,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/admin/login", post(api_admin_login))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/password", post(api_admin_change_password))
+        .route("/api/admin/reset_password", post(api_admin_reset_password))
         .route("/report", get(report_page))
         .route("/qr", get(qr_redirect))
         .route("/qr/:id", get(qr_png))
@@ -1729,17 +1752,20 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
     log_line(&format!("监听:       {}", addr));
     log_line("========================================");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            // 收到 Stop/Shutdown 或 Ctrl+C 时，*rx 被置为 true
-            while !*shutdown_rx.borrow() {
-                if shutdown_rx.changed().await.is_err() {
-                    break;
-                }
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        // 收到 Stop/Shutdown 或 Ctrl+C 时，*rx 被置为 true
+        while !*shutdown_rx.borrow() {
+            if shutdown_rx.changed().await.is_err() {
+                break;
             }
-        })
-        .await
-        .unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }
 
 fn service_main(_arguments: Vec<OsString>) {
