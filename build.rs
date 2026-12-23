@@ -1,4 +1,4 @@
-//! 构建脚本：把 static/app_icon.ico 编译成 Windows 资源并链接到三个 exe。
+//! 构建脚本：把 static/app_icon.ico 编译成 Windows 资源并链接到全部五个 exe。
 //! 需要 Windows SDK 的 rc.exe（本机 MSVC 工具链已具备）。
 //! 若找不到 rc.exe 则跳过，不影响编译。
 
@@ -69,7 +69,7 @@ fn main() {
         return;
     }
 
-    for bin in ["class_points", "launcher", "setup", "native_display"] {
+    for bin in ["class_points", "launcher", "setup", "native_display", "installer"] {
         println!("cargo:rustc-link-arg-bin={}={}", bin, res.display());
     }
 }
