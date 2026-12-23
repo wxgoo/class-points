@@ -526,11 +526,25 @@ fn render_page(template: &str, active: &str) -> Html<String> {
             )),
         }
     }
+    // 最右侧打赏按钮：尺寸约为普通导航按钮的一半
+    nav.push_str("  <button class=\"nav-btn nav-btn-mini\" type=\"button\" onclick=\"showDonate()\" title=\"打赏支持（完全自愿）\"><span class=\"nav-emoji\">💝</span>打赏</button>\n");
     nav.push_str("</nav>");
+    nav.push_str(
+        "<div class=\"donate-mask\" id=\"donateMask\">\
+         <div class=\"donate-box\">\
+         <div class=\"donate-title\">❤ 打赏支持（完全自愿）</div>\
+         <div class=\"donate-desc\">如果这个小工具对您有帮助，欢迎扫码打赏支持持续维护；打赏完全自愿，不影响任何功能。</div>\
+         <div class=\"donate-qrs\">\
+         <div class=\"donate-item\"><img src=\"/static/donate_wechat.png\" alt=\"微信支付收款码\" onclick=\"toggleDonateQr(this)\" title=\"点击放大\"><span>微信支付</span><small>微信扫一扫</small></div>\
+         <div class=\"donate-item\"><img src=\"/static/donate_alipay.png\" alt=\"支付宝收款码\" onclick=\"toggleDonateQr(this)\" title=\"点击放大\"><span>支付宝</span><small>支付宝扫一扫</small></div>\
+         </div>\
+         <button class=\"donate-close\" type=\"button\" onclick=\"closeDonate()\">关闭</button>\
+         </div></div>"
+    );
     Html(template
-        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=4\">")
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=5\">")
         .replace("<!--NAV-->", &nav)
-        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=4\"></script>"))
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=5\"></script>"))
 }
 
 async fn display_page() -> Html<String> {

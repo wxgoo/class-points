@@ -24,5 +24,33 @@
     try { localStorage.setItem(KEY, next); } catch (e) {}
   };
 
+  window.showDonate = function () {
+    const mask = document.getElementById('donateMask');
+    if (mask) mask.style.display = 'flex';
+  };
+  window.closeDonate = function () {
+    const mask = document.getElementById('donateMask');
+    if (mask) mask.style.display = 'none';
+  };
+  window.toggleDonateQr = function (img) {
+    if (!img) return;
+    const zoomed = img.dataset.zoom === '1';
+    img.dataset.zoom = zoomed ? '0' : '1';
+    img.style.width = zoomed ? '' : 'min(320px,76vw)';
+    img.style.height = zoomed ? '' : 'min(320px,76vw)';
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    const mask = document.getElementById('donateMask');
+    if (mask) {
+      mask.addEventListener('click', function (e) {
+        if (e.target === mask) window.closeDonate();
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') window.closeDonate();
+    });
+  });
+
   init();
 })();
