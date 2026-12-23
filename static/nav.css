@@ -1,0 +1,16 @@
+/* 全站统一顶部导航：所有页面共用，按钮数量、顺序、样式保持一致 */
+.cartoon-nav{position:sticky;top:0;z-index:100;display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:12px;padding:14px 20px;border-bottom:4px dashed rgba(255,255,255,.8);transition:background .6s;box-shadow:0 6px 18px rgba(0,0,0,.08)}
+.cartoon-nav[data-theme="cloud"]{background:linear-gradient(90deg,#a8e6ff,#ffffff,#a8e6ff)}
+.cartoon-nav[data-theme="rainbow"]{background:linear-gradient(90deg,#ff9aa2,#ffdac1,#e2f0cb,#b5ead7,#c7ceea)}
+.cartoon-nav[data-theme="star"]{background:linear-gradient(90deg,#2b2d6e,#4b3f9e,#2b2d6e)}
+.cartoon-nav[data-theme="lollipop"]{background:linear-gradient(90deg,#ffb7c5,#ffe29a,#ffb7c5)}
+.cartoon-nav[data-theme="whale"]{background:linear-gradient(90deg,#7ec8ff,#b8e3ff,#7ec8ff)}
+.cartoon-nav[data-theme="rocket"]{background:linear-gradient(90deg,#ff8a65,#ffd54f,#ff8a65)}
+.cartoon-nav .nav-btn,.nav-btn{padding:10px 22px;margin:0;border-radius:999px;background:#fff;color:#5a3d7a;text-decoration:none;font-size:17px;font-weight:bold;border:3px solid #fff;box-shadow:0 4px 0 rgba(0,0,0,.12);transition:.2s;cursor:pointer;font-family:inherit;white-space:nowrap}
+.nav-btn:hover{transform:translateY(-2px) rotate(-1deg);box-shadow:0 6px 0 rgba(0,0,0,.15)}
+.nav-btn.active{background:#ffe066;border-color:#ffb703;color:#7a4a00}
+.nav-emoji{display:inline-block;margin-right:6px;animation:float 2.6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(6deg)}}
+.cartoon-nav[data-theme="star"] .nav-btn{background:#3d2c7a;color:#fff;border-color:#ffd700}
+.cartoon-nav[data-theme="star"] .nav-btn.active{background:#ffd700;color:#3d2c7a}
+@media(max-width:960px){.cartoon-nav{gap:8px;padding:10px 12px}.nav-btn{padding:8px 14px;font-size:14px;border-width:2px}}

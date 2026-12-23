@@ -3,23 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>小星星积分榜</title>
+<!--NAV_CSS-->
 <style>
   *{box-sizing:border-box}
   body{margin:0;background:linear-gradient(135deg,#fff3cd,#ffd6e0 40%,#cde7ff);color:#3a2d4d;font-family:"Comic Sans MS","Microsoft YaHei",sans-serif;min-height:100vh}
-  .cartoon-nav{position:sticky;top:0;z-index:100;display:flex;justify-content:center;align-items:center;gap:12px;padding:14px 20px;border-bottom:4px dashed rgba(255,255,255,.8);transition:background .6s;box-shadow:0 6px 18px rgba(0,0,0,.08)}
-  .cartoon-nav[data-theme="cloud"]{background:linear-gradient(90deg,#a8e6ff,#ffffff,#a8e6ff)}
-  .cartoon-nav[data-theme="rainbow"]{background:linear-gradient(90deg,#ff9aa2,#ffdac1,#e2f0cb,#b5ead7,#c7ceea)}
-  .cartoon-nav[data-theme="star"]{background:linear-gradient(90deg,#2b2d6e,#4b3f9e,#2b2d6e)}
-  .cartoon-nav[data-theme="lollipop"]{background:linear-gradient(90deg,#ffb7c5,#ffe29a,#ffb7c5)}
-  .cartoon-nav[data-theme="whale"]{background:linear-gradient(90deg,#7ec8ff,#b8e3ff,#7ec8ff)}
-  .cartoon-nav[data-theme="rocket"]{background:linear-gradient(90deg,#ff8a65,#ffd54f,#ff8a65)}
-  .nav-btn{padding:10px 22px;border-radius:999px;background:#fff;color:#5a3d7a;text-decoration:none;font-size:17px;font-weight:bold;border:3px solid #fff;box-shadow:0 4px 0 rgba(0,0,0,.12);transition:.2s;position:relative;overflow:hidden}
-  .nav-btn:hover{transform:translateY(-2px) rotate(-1deg);box-shadow:0 6px 0 rgba(0,0,0,.15)}
-  .nav-btn.active{background:#ffe066;border-color:#ffb703;color:#7a4a00}
-  .nav-emoji{display:inline-block;margin-right:6px;animation:float 2.6s ease-in-out infinite}
-  @keyframes float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(6deg)}}
-  .cartoon-nav[data-theme="star"] .nav-btn{background:#3d2c7a;color:#fff;border-color:#ffd700}
-  .cartoon-nav[data-theme="star"] .nav-btn.active{background:#ffd700;color:#3d2c7a}
 
   header{text-align:center;padding:22px 0 8px;font-size:46px;font-weight:bold;color:#ff6b9d;text-shadow:3px 3px 0 #fff,6px 6px 0 rgba(255,107,157,.25)}
   .tabs{display:flex;justify-content:center;gap:12px;margin:10px 0 18px}
@@ -58,15 +45,7 @@
 </style>
 </head>
 <body>
-<nav class="cartoon-nav" id="cartoonNav" data-theme="cloud">
-  <a class="nav-btn active" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
-  <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
-  <a class="nav-btn" href="/redeem"><span class="nav-emoji">🌟</span>积分管理</a>
-  <button class="nav-btn" onclick="showSiteQr()"><span class="nav-emoji">📲</span>手机扫码进站</button>
-  <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
-  <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
-  <a class="nav-btn" href="/admin"><span class="nav-emoji">⚙️</span>管理后台</a>
-</nav>
+<!--NAV-->
 
 <div class="deco d1">☁️</div><div class="deco d2">🌈</div><div class="deco d3">⭐</div>
 
@@ -79,14 +58,6 @@
 <div id="content"></div>
 
 <script>
-const themes=['cloud','rainbow','star','lollipop','whale','rocket'];
-function randomTheme(){
-  const nav=document.getElementById('cartoonNav');
-  const others=themes.filter(t=>t!==nav.dataset.theme);
-  nav.dataset.theme=others[Math.floor(Math.random()*others.length)];
-}
-randomTheme();
-
 let tab='total';
 let lastLevels={};
 function switchTab(t){tab=t;document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('active',e.dataset.tab===t));refresh();}
@@ -166,6 +137,7 @@ async function loadClassName(){
 loadClassName();setInterval(loadClassName,10000);
 refresh();setInterval(refresh,2000);
 </script>
+<!--NAV_JS-->
 <script src="/static/site_qr.js"></script>
 </body>
 </html>

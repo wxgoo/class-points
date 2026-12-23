@@ -455,8 +455,40 @@ fn query_students(conn: &Connection) -> Vec<Student> {
     rows.filter_map(|r| r.ok()).collect()
 }
 
-async fn display_page() -> Html<&'static str> {
-    Html(include_str!("display.html"))
+/// 全站统一顶部导航：所有页面由服务端注入同一份 HTML，按钮数量、顺序、样式恒定
+fn render_page(template: &str, active: &str) -> Html<String> {
+    let items: &[(&str, &str, &str, Option<&str>)] = &[
+        ("/display", "🏆", "大屏展示", None),
+        ("/report", "📊", "积分报表", None),
+        ("/redeem", "🌟", "积分管理", None),
+        ("#qr", "📲", "手机扫码进站", Some("showSiteQr()")),
+        ("#theme", "🎨", "换皮肤", Some("randomTheme()")),
+        ("/manual", "📖", "使用手册", None),
+        ("/admin", "⚙️", "管理后台", None),
+    ];
+    let mut nav = String::from("<nav class=\"cartoon-nav\" id=\"cartoonNav\" data-theme=\"lollipop\">\n");
+    for (href, emoji, label, onclick) in items {
+        let cls = if *href == active { "nav-btn active" } else { "nav-btn" };
+        match onclick {
+            Some(js) => nav.push_str(&format!(
+                "  <button class=\"{}\" type=\"button\" onclick=\"{}\"><span class=\"nav-emoji\">{}</span>{}</button>\n",
+                cls, js, emoji, label
+            )),
+            None => nav.push_str(&format!(
+                "  <a class=\"{}\" href=\"{}\"><span class=\"nav-emoji\">{}</span>{}</a>\n",
+                cls, href, emoji, label
+            )),
+        }
+    }
+    nav.push_str("</nav>");
+    Html(template
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=2\">")
+        .replace("<!--NAV-->", &nav)
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=2\"></script>"))
+}
+
+async fn display_page() -> Html<String> {
+    render_page(include_str!("display.html"), "/display")
 }
 
 async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<String> {
@@ -484,30 +516,33 @@ async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<S
         )
         .ok();
     match s {
-        Some(s) => Html(include_str!("edit.html")
-            .replace("{{ID}}", &s.id.to_string())
-            .replace("{{NAME}}", &s.name)
-            .replace("{{NO}}", &s.student_no)
-            .replace("{{GROUP}}", &s.group_name)
-            .replace("{{POINTS}}", &s.points.to_string())
-            .replace("{{AVAILABLE}}", &s.available_points.to_string())
-            .replace("{{AVATAR}}", &s.avatar_url)
-            .replace("{{RANK}}", &s.rank_title)
-            .replace("{{PET_SVG}}", &s.pet.svg)
-            .replace("{{PET_LEVEL}}", &s.pet.level.to_string())
-            .replace("{{PET_NAME}}", if s.pet.pet_name.is_empty() { "我的宠物" } else { &s.pet.pet_name })
-            .replace("{{PET_NAME_RAW}}", &s.pet.pet_name)
-            .replace("{{PET_TYPE}}", &s.pet.pet_type)),
+        Some(s) => render_page(
+            &include_str!("edit.html")
+                .replace("{{ID}}", &s.id.to_string())
+                .replace("{{NAME}}", &s.name)
+                .replace("{{NO}}", &s.student_no)
+                .replace("{{GROUP}}", &s.group_name)
+                .replace("{{POINTS}}", &s.points.to_string())
+                .replace("{{AVAILABLE}}", &s.available_points.to_string())
+                .replace("{{AVATAR}}", &s.avatar_url)
+                .replace("{{RANK}}", &s.rank_title)
+                .replace("{{PET_SVG}}", &s.pet.svg)
+                .replace("{{PET_LEVEL}}", &s.pet.level.to_string())
+                .replace("{{PET_NAME}}", if s.pet.pet_name.is_empty() { "我的宠物" } else { &s.pet.pet_name })
+                .replace("{{PET_NAME_RAW}}", &s.pet.pet_name)
+                .replace("{{PET_TYPE}}", &s.pet.pet_type),
+            "/redeem",
+        ),
         None => Html("<h2>学生不存在</h2>".to_string()),
     }
 }
 
-async fn admin_page() -> Html<&'static str> {
-    Html(include_str!("admin.html"))
+async fn admin_page() -> Html<String> {
+    render_page(include_str!("admin.html"), "/admin")
 }
 
-async fn manual_page() -> Html<&'static str> {
-    Html(include_str!("manual_page.html"))
+async fn manual_page() -> Html<String> {
+    render_page(include_str!("manual_page.html"), "/manual")
 }
 
 /// 管理后台登录：密码正确则发会话 token（仅返回给前端内存，不写 cookie）
@@ -557,8 +592,8 @@ async fn api_admin_change_password(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-async fn report_page() -> Html<&'static str> {
-    Html(include_str!("report.html"))
+async fn report_page() -> Html<String> {
+    render_page(include_str!("report.html"), "/report")
 }
 
 /// 旧「扫码页」入口统一跳转到学生积分管理页
@@ -566,8 +601,8 @@ async fn qr_redirect() -> axum::response::Redirect {
     axum::response::Redirect::temporary("/redeem")
 }
 
-async fn redeem_page() -> Html<&'static str> {
-    Html(include_str!("redeem.html"))
+async fn redeem_page() -> Html<String> {
+    render_page(include_str!("redeem.html"), "/redeem")
 }
 
 fn render_qr_png(url: &str) -> Response {
