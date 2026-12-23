@@ -83,8 +83,9 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 <div class="card">
   <h2>批量加分</h2>
   <div id="stuList"></div>
-  <input id="delta" type="number" placeholder="分值" value="1" style="width:80px">
-  <input id="rule" type="text" placeholder="项目名称" value="全班作业">
+  <input id="delta" type="number" placeholder="分值（可正可负）" value="1" style="width:100px" title="加分填正数，扣分填负数；选择下方规则后会自动带出分值">
+  <select id="rule" onchange="onRuleChange()" style="min-width:180px" title="从「积分规则」选择项目"></select>
+  <input id="ruleCustom" type="text" placeholder="自定义项目名称" style="display:none;min-width:150px">
   <select id="batchOperator">
     <option value="">操作人（学科）</option>
     <option>语文</option><option>数学</option><option>英语</option><option>科学</option>
@@ -244,17 +245,38 @@ async function importStudents(){
 async function batchAdd(){
   const ids=[...document.querySelectorAll('#stuList input:checked')].map(e=>+e.value);
   if(!ids.length)return alert('请选择学生');
+  const rv=document.getElementById('rule').value;
+  const rule_name=rv==='__custom__'?document.getElementById('ruleCustom').value.trim():rv;
+  if(!rule_name)return alert('请选择或填写项目名称');
+  const delta=+document.getElementById('delta').value;
+  if(!Number.isFinite(delta)||delta===0)return alert('请填写非零分值');
   await apiFetch('/api/batch_add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    student_ids:ids, delta:+document.getElementById('delta').value,
-    rule_name:document.getElementById('rule').value,
+    student_ids:ids, delta,
+    rule_name,
     operator:document.getElementById('batchOperator').value,
     note:document.getElementById('batchNote').value
   })});
   alert('已批量加分'); loadLogs(); loadStudents();
 }
+let pointRules=[];
+function renderRuleSelect(){
+  const sel=document.getElementById('rule');
+  const prev=sel.value;
+  sel.innerHTML=pointRules.map(r=>`<option value="${esc(r.name)}" data-delta="${r.delta}">${esc(r.name)}（${r.delta>0?'+':''}${r.delta}）</option>`).join('')+'<option value="__custom__">自定义…</option>';
+  if([...sel.options].some(o=>o.value===prev))sel.value=prev;
+  onRuleChange();
+}
+function onRuleChange(){
+  const sel=document.getElementById('rule');
+  const opt=sel.selectedOptions[0];
+  document.getElementById('ruleCustom').style.display=sel.value==='__custom__'?'inline-block':'none';
+  if(opt&&opt.dataset.delta!==undefined)document.getElementById('delta').value=opt.dataset.delta;
+}
 async function loadRules(){
   const rules=await (await apiFetch('/api/rules')).json();
-  document.getElementById('ruleList').innerHTML=rules.map(r=>`<div>${r.name} ${r.delta>0?'+':''}${r.delta} [${r.category}] <button onclick="delRule(${r.id})">删除</button></div>`).join('');
+  pointRules=rules;
+  document.getElementById('ruleList').innerHTML=rules.map(r=>`<div>${r.name} ${r.delta>0?'+':''}${r.delta} [${r.category}] <button onclick="delRule(${r.id})">删除</button></div>`).join('')||'<div style="color:#888">暂无规则，请在下方添加</div>';
+  renderRuleSelect();
 }
 async function addRule(){
   await apiFetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('rname').value,delta:+document.getElementById('rdelta').value,category:document.getElementById('rcat').value})});
