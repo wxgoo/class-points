@@ -24,6 +24,14 @@ path = "src/bin/native_display.rs"
 name = "setup"
 path = "src/bin/setup.rs"
 
+# 单文件自解压安装器：installer.exe（src/bin/installer.rs）
+# 打包模式：installer.exe --pack <程序包目录> <输出exe>
+# 运行模式：双击即解压并调用 setup.exe 完成安装
+[[bin]]
+name = "installer"
+path = "src/bin/installer.rs"
+required-features = ["installer"]
+
 [dependencies]
 axum = { version = "0.7", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
@@ -41,6 +49,9 @@ windows-service = "0.7"
 tao = { version = "0.38", optional = true }
 tray-icon = { version = "0.28", optional = true, default-features = false }
 
+# 单文件安装器专用依赖：把程序包压缩后嵌入 exe 尾部
+zip = { version = "0.6", default-features = false, features = ["deflate"], optional = true }
+
 # setup.exe 安装工具专用依赖：UAC 提权 + 创建 .lnk 快捷方式 + 找桌面路径
 windows = { version = "0.61", features = [
     "Win32_Foundation",
@@ -55,5 +66,6 @@ windows = { version = "0.61", features = [
 ] }
 
 [features]
-default = ["launcher"]
+default = ["launcher", "installer"]
 launcher = ["dep:tao", "dep:tray-icon"]
+installer = ["dep:zip"]
