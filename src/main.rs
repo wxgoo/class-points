@@ -34,6 +34,7 @@ use windows_service::{
 
 #[path = "port_config.rs"]
 mod port_config;
+mod upgrade;
 
 #[derive(Clone)]
 struct AppState {
@@ -258,7 +259,7 @@ async fn admin_auth_middleware(
             path.as_str(),
             "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules"
                 | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
-                | "/api/site_url"
+                | "/api/site_url" | "/api/upgrade/check"
         ))
         || (method == Method::GET && path == "/api/redemptions/active")
         || (method == Method::POST && matches!(
@@ -589,8 +590,9 @@ fn render_page(template: &str, active: &str) -> Html<String> {
             )),
         }
     }
-    // 最右侧打赏按钮：尺寸约为普通导航按钮的一半
-    nav.push_str("  <button class=\"nav-btn nav-btn-mini\" type=\"button\" onclick=\"showDonate()\" title=\"打赏支持（完全自愿）\"><span class=\"nav-emoji\">💝</span>打赏</button>\n");
+    // 最右侧两枚按钮：打赏紧邻升级，尺寸与普通导航按钮一致
+    nav.push_str("  <button class=\"nav-btn\" type=\"button\" onclick=\"showDonate()\" title=\"打赏支持（完全自愿）\"><span class=\"nav-emoji\">💝</span>打赏</button>\n");
+    nav.push_str("  <button class=\"nav-btn\" type=\"button\" onclick=\"showUpgrade()\" title=\"从 Gitee 检查并升级到最新版本\"><span class=\"nav-emoji\">⬆️</span>升级</button>\n");
     nav.push_str("</nav>");
     nav.push_str(
         "<div class=\"donate-mask\" id=\"donateMask\">\
@@ -604,10 +606,30 @@ fn render_page(template: &str, active: &str) -> Html<String> {
          <button class=\"donate-close\" type=\"button\" onclick=\"closeDonate()\">关闭</button>\
          </div></div>"
     );
+    nav.push_str(&format!(
+        "<div class=\"donate-mask\" id=\"upgradeMask\">\
+         <div class=\"donate-box upgrade-box\">\
+         <div class=\"donate-title\">⬆️ 远程升级（Gitee）</div>\
+         <div class=\"upgrade-ver\"><span>当前版本：<b>v{}</b></span><span>最新版本：<b id=\"upgradeLatest\">检查中…</b></span></div>\
+         <div class=\"upgrade-status\" id=\"upgradeStatus\">正在连接 Gitee 检查最新版本…</div>\
+         <div class=\"upgrade-notes\" id=\"upgradeNotes\"></div>\
+         <div class=\"upgrade-auth\" id=\"upgradeAuth\" style=\"display:none\">\
+         <input type=\"password\" id=\"upgradePwd\" placeholder=\"请输入管理密码\" autocomplete=\"off\">\
+         <button type=\"button\" onclick=\"upgradeLogin()\">登录</button>\
+         </div>\
+         <div class=\"upgrade-actions\">\
+         <button class=\"upgrade-btn secondary\" type=\"button\" onclick=\"checkUpgrade(true)\">重新检查</button>\
+         <button class=\"upgrade-btn primary\" id=\"upgradeDoBtn\" type=\"button\" onclick=\"doUpgrade()\" disabled>立即升级</button>\
+         <a class=\"upgrade-btn link\" href=\"https://gitee.com/wxgoo/class-points/releases\" target=\"_blank\" rel=\"noopener\">Gitee Release</a>\
+         </div>\
+         <button class=\"donate-close\" type=\"button\" onclick=\"closeUpgrade()\">关闭</button>\
+         </div></div>",
+        upgrade::APP_VERSION
+    ));
     Html(template
-        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=5\">")
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=6\">")
         .replace("<!--NAV-->", &nav)
-        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=5\"></script>"))
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=6\"></script>"))
 }
 
 async fn display_page() -> Html<String> {
@@ -778,6 +800,55 @@ async fn site_qr_png(State(state): State<AppState>) -> Response {
 /// 站点局域网地址（供弹窗展示与复制，与二维码内容一致）
 async fn site_url(State(state): State<AppState>) -> String {
     state.base_url.clone()
+}
+
+// ---------- Gitee 远程升级 ----------
+#[derive(Deserialize)]
+struct UpgradeCheckQuery {
+    force: Option<u8>,
+}
+
+/// 查询 Gitee 最新 Release（只读，允许局域网页面访问）
+async fn api_upgrade_check(Query(q): Query<UpgradeCheckQuery>) -> Json<upgrade::UpgradeInfo> {
+    let force = q.force.unwrap_or(0) == 1;
+    let info = tokio::task::spawn_blocking(move || upgrade::check_upgrade(force))
+        .await
+        .unwrap_or_else(|_| upgrade::UpgradeInfo::err("检查更新任务失败"));
+    Json(info)
+}
+
+/// 下载 Gitee 最新单文件安装包并启动静默升级（需管理员登录）
+async fn api_upgrade_install() -> impl IntoResponse {
+    let info = tokio::task::spawn_blocking(|| upgrade::check_upgrade(true))
+        .await
+        .unwrap_or_else(|_| upgrade::UpgradeInfo::err("检查更新任务失败"));
+    if !info.ok {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"ok": false, "message": info.error})),
+        );
+    }
+    if !info.need_update {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "message": format!("当前 v{} 已是最新版本，无需升级", upgrade::APP_VERSION),
+                "latest": info.latest
+            })),
+        );
+    }
+    match tokio::task::spawn_blocking(move || upgrade::start_upgrade(&info)).await {
+        Ok(Ok(msg)) => (StatusCode::OK, Json(serde_json::json!({"ok": true, "message": msg}))),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "message": e})),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "message": format!("升级任务异常: {}", e)})),
+        ),
+    }
 }
 
 async fn api_students(State(state): State<AppState>) -> Json<Vec<Student>> {
@@ -2132,6 +2203,8 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/redeem", get(redeem_page))
         .route("/api/qr/site", get(site_qr_png))
         .route("/api/site_url", get(site_url))
+        .route("/api/upgrade/check", get(api_upgrade_check))
+        .route("/api/upgrade/install", post(api_upgrade_install))
         .route("/api/students", get(api_students).post(api_add_student))
         .route("/api/students/import", post(api_import_students))
         .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))

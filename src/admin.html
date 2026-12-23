@@ -183,6 +183,7 @@ async function doLogin(){
     if(!r.ok){ document.getElementById('adminPwd').value=''; msg.textContent='密码错误，请重试'; return; }
     const j = await r.json();
     adminToken = j.token; // 仅内存，不落盘
+    try{ sessionStorage.setItem('cp_admin_token', adminToken); }catch(e){} // 供顶部「升级」按钮免重复登录
     document.getElementById('loginMask').style.display='none';
     loadAll();
   }catch(e){ msg.textContent='登录失败，请检查网络'; }
