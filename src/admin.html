@@ -47,7 +47,7 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 <nav class="cartoon-nav" id="cartoonNav" data-theme="rainbow">
   <a class="nav-btn" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
   <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
-  <a class="nav-btn" href="/qr"><span class="nav-emoji">📱</span>扫码页</a>
+  <a class="nav-btn" href="/redeem"><span class="nav-emoji">🌟</span>积分管理</a>
   <button class="nav-btn" onclick="showSiteQr()"><span class="nav-emoji">📲</span>手机扫码进站</button>
   <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
   <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
@@ -105,7 +105,7 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 </div>
 
 <div class="card">
-  <h2>奖品管理</h2>
+  <h2>🎁 奖品管理 <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（设置可兑换礼物；学生兑换与换头像在顶部「积分管理」页操作）</span></h2>
   <div id="rewardList"></div>
   <input id="wname" placeholder="奖品名">
   <input id="wcost" type="number" placeholder="所需积分" value="10" style="width:90px">
@@ -119,7 +119,7 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 </div>
 
 <div class="card">
-  <h2>兑换记录（可撤销）</h2>
+  <h2>兑换记录（可撤销） <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（「积分管理」页的兑换会显示在这里，撤销后积分返还学生）</span></h2>
   <div id="redeemList"></div>
 </div>
 
@@ -187,8 +187,9 @@ async function loadStudents(){
   document.getElementById('stuList').innerHTML=students.map(s=>`<label style="display:inline-block;margin:4px"><input type="checkbox" value="${s.id}">${esc(s.name)}(${esc(s.group_name)})</label>`).join('');
   // 名单管理表格
   document.getElementById('stuTable').innerHTML=students.length?(
-    '<table><tr><th>姓名</th><th>学号</th><th>分组</th><th>当前积分</th><th>操作</th></tr>'+
+    '<table><tr><th>头像</th><th>姓名</th><th>学号</th><th>分组</th><th>当前积分</th><th>操作</th></tr>'+
     students.map(s=>`<tr>
+      <td><img src="${esc(s.avatar_url)}" onerror="this.src='/static/avatars/default.png'" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #ffd166"></td>
       <td><input id="n_${s.id}" value="${esc(s.name)}" style="width:100px"></td>
       <td><input id="no_${s.id}" value="${esc(s.student_no)}" style="width:120px"></td>
       <td><input id="g_${s.id}" value="${esc(s.group_name)}" style="width:100px"></td>
@@ -262,10 +263,16 @@ async function addRule(){
 async function delRule(id){await apiFetch('/api/rules/'+id,{method:'DELETE'});loadRules();}
 async function loadRewards(){
   const list=await (await apiFetch('/api/rewards')).json();
-  document.getElementById('rewardList').innerHTML=list.map(r=>`<div>${r.name}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}）</div>`).join('');
+  document.getElementById('rewardList').innerHTML=list.length?list.map(r=>`<div>${esc(r.name)}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}） <button onclick="delReward(${r.id})">删除</button></div>`).join(''):'<div style="color:#888">暂无奖品，请在下方添加</div>';
 }
 async function addReward(){
   await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('wname').value,cost:+document.getElementById('wcost').value,stock:+document.getElementById('wstock').value})});
+  document.getElementById('wname').value='';
+  loadRewards();
+}
+async function delReward(id){
+  if(!confirm('确定删除该奖品？已兑换记录不受影响。'))return;
+  await apiFetch('/api/rewards/'+id,{method:'DELETE'});
   loadRewards();
 }
 async function loadLogs(){

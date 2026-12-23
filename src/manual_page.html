@@ -42,7 +42,7 @@ th{background:#fff0f5;color:#ff6b9d}
 <nav class="topnav">
   <a class="nav-btn" href="/display"><span>🏆</span>大屏展示</a>
   <a class="nav-btn" href="/report"><span>📊</span>积分报表</a>
-  <a class="nav-btn" href="/qr"><span>📱</span>扫码页</a>
+  <a class="nav-btn" href="/redeem"><span>🌟</span>积分管理</a>
   <button class="nav-btn" onclick="showSiteQr()"><span>📲</span>手机扫码进站</button>
   <a class="nav-btn active" href="/manual"><span>📖</span>使用手册</a>
   <a class="nav-btn" href="/admin"><span>⚙️</span>管理后台</a>
@@ -52,7 +52,7 @@ th{background:#fff0f5;color:#ff6b9d}
 <div class="cover">
   <h1>小星星积分榜</h1>
   <div class="sub">使用手册 · 流程图解 + 功能介绍</div>
-  <div class="badge">大屏展示 · 手机查看 · 管理后台 · 积分报表</div>
+  <div class="badge">大屏展示 · 学生积分管理与头像 · 管理后台 · 积分报表</div>
 </div>
 
 <h2>一、快速上手流程图</h2>
@@ -63,20 +63,19 @@ th{background:#fff0f5;color:#ff6b9d}
   <div class="arrow"></div>
   <div class="step"><div class="num">3</div><div class="body"><b>打开大屏</b><span>双击桌面「小星星积分榜」图标 → 全屏显示积分榜，每 2 秒自动刷新</span></div></div>
   <div class="arrow"></div>
-  <div class="step"><div class="num">4</div><div class="body"><b>手机扫码查看</b><span>大屏二维码 → 手机扫码进学生页 → 看积分 / 换头像 / 选宠物 / 兑换奖品（学生不能加分）</span></div></div>
+  <div class="step"><div class="num">4</div><div class="body"><b>学生积分管理与换头像</b><span>导航「积分管理」→ 查看每位学生可用积分、更换头像，可用积分兑换礼物（学生无需手机，老师在大屏/电脑上代操作）</span></div></div>
   <div class="arrow"></div>
-  <div class="step"><div class="num">5</div><div class="body"><b>老师进管理后台加分</b><span>导航最右「管理后台」→ 每次输入密码（默认 1234）→ 选学科批量加分、改名单、查报表</span></div></div>
+  <div class="step"><div class="num">5</div><div class="body"><b>老师进管理后台加分</b><span>导航最右「管理后台」→ 每次输入密码（默认 1234）→ 选学科批量加分、改名单、设奖品、查报表</span></div></div>
 </div>
-<div class="tip"><b>提示：</b>大屏本身不用登录，学生看得到；只有"改数据"的管理后台需要密码，且每次进入都要重新输入，学生误点也进不去。学生手机页已去掉加分按钮，积分只能由老师在后台加，避免学生随意加分。</div>
+<div class="tip"><b>提示：</b>大屏和「积分管理」页不用登录，方便课堂即时查看积分、换头像与兑换礼物；只有"改数据"的管理后台需要密码，且每次进入都要重新输入，学生误点也进不去。积分只能由老师在后台加，学生不能自己加分。</div>
 
-<h2>二、四个页面是做什么的</h2>
+<h2>二、各页面是做什么的</h2>
 <table>
   <tr><th>页面</th><th>谁用</th><th>干什么</th></tr>
   <tr><td><span class="k">大屏展示</span></td><td>全班看</td><td>积分排行榜，头像、分数、宠物、段位一屏显示，30-40 人自动排版</td></tr>
-  <tr><td><span class="k">扫码页</span></td><td>老师投影</td><td>每个学生一张二维码，打印或投影让学生扫</td></tr>
-  <tr><td><span class="k">手机扫码进站</span></td><td>顶部导航按钮</td><td>弹出站点二维码与局域网地址，手机扫码直接打开积分榜（需同一局域网，端口自动同步）</td></tr>
-  <tr><td><span class="k">手机编辑页</span></td><td>学生</td><td>扫码进入，查看积分、换头像、选宠物、兑换奖品（不能加分）</td></tr>
-  <tr><td><span class="k">管理后台</span></td><td>老师</td><td>每次需密码。批量加分、名单管理、规则/奖品设置、撤销记录</td></tr>
+  <tr><td><span class="k">积分管理</span></td><td>学生（老师代操作）</td><td>以积分与头像为主：列出每个学生、可用积分、点击头像换内置卡通头像或上传照片；另可用积分兑换礼物，学生不用手机</td></tr>
+  <tr><td><span class="k">手机扫码进站</span></td><td>顶部导航按钮</td><td>教师离开班级后，在办公室用手机扫码打开站点操作（需同一局域网，端口自动同步）</td></tr>
+  <tr><td><span class="k">管理后台</span></td><td>老师</td><td>每次需密码。批量加分、名单管理、积分规则、奖品增删、操作与兑换记录撤销</td></tr>
   <tr><td><span class="k">积分报表</span></td><td>老师</td><td>按时间查看各学生积分明细</td></tr>
 </table>
 
@@ -87,11 +86,12 @@ th{background:#fff0f5;color:#ff6b9d}
     <li>无浏览器内核，不黑屏；30-40 人自动缩放一屏显示</li>
     <li>右下角托盘图标右键可切换"原生/Edge"两种显示模式</li>
   </ul></div>
-  <div class="card"><h4>📱 手机查看</h4><ul>
-    <li>学生扫码进自己的页面，只能查看积分和排名</li>
-    <li>可换卡通头像、选宠物、给宠物起名</li>
-    <li>可用积分兑换奖品，老师可设库存</li>
-    <li>注意：学生不能自己加分，加分统一由老师在后台操作</li>
+  <div class="card"><h4>🌟 学生积分管理与头像更换</h4><ul>
+    <li>按学生展示累计积分与可用积分，支持姓名/学号/分组搜索</li>
+    <li>点击学生头像即可从 6 张内置卡通头像中选择，也可上传照片</li>
+    <li>可用积分兑换礼物：点礼物按钮即扣分兑换，积分不足或库存为 0 自动灰显</li>
+    <li>奖品在管理后台「奖品管理」增删；兑换记录在后台可撤销并返还积分</li>
+    <li>学生无需手机；加分统一由老师在后台操作</li>
   </ul></div>
   <div class="card"><h4>⚙️ 管理后台</h4><ul>
     <li>批量加分：勾选多个学生，选操作人（学科），一次加分</li>
@@ -115,7 +115,8 @@ th{background:#fff0f5;color:#ff6b9d}
 <table>
   <tr><th>问题</th><th>处理</th></tr>
   <tr><td>大屏黑屏/打不开</td><td>默认原生模式一般不黑屏；若在 Edge 模式黑屏，托盘右键切回"轻量原生"</td></tr>
-  <tr><td>手机扫不开码</td><td>手机和电脑需在同一局域网；重装 setup 放行防火墙 TCP 3000-3100；校园网关掉 AP 隔离</td></tr>
+  <tr><td>积分管理页看不到礼物</td><td>在管理后台「奖品管理」添加奖品并设所需积分、库存</td></tr>
+  <tr><td>教师手机扫码打不开站点</td><td>手机和电脑需在同一局域网；重装 setup 放行防火墙 TCP 3000-3100；校园网关掉 AP 隔离</td></tr>
   <tr><td>二维码 IP / 端口不对</td><td>看安装目录 ip.txt（实际端口也写入 port.txt）；多网卡时用环境变量 CLASS_POINTS_IP 指定，起始端口用 CLASS_POINTS_PORT 指定</td></tr>
   <tr><td>忘记管理密码</td><td>数据重要请保留 class_points.db 后联系重置；删库会连同名单积分一起清空</td></tr>
   <tr><td>还原卡环境数据丢失</td><td>务必把程序装到 D 盘（setup 里改路径），程序和数据库都在 D 盘不还原</td></tr>

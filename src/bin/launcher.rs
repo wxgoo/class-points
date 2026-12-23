@@ -7,7 +7,7 @@
 //! 行为：
 //!   - 双击桌面快捷方式 → 托盘常驻 + 按当前模式打开大屏
 //!   - 右上角关闭 / Alt+F4 关闭大屏窗口 → 托盘程序仍在，双击图标可再次唤起
-//!   - 托盘右键菜单：打开大屏 / 收起大屏 / 最大化切换 / 切换显示模式 / 打开扫码页 / 复制局域网地址 / 退出
+//!   - 托盘右键菜单：打开大屏 / 收起大屏 / 最大化切换 / 切换显示模式 / 积分管理 / 复制局域网地址 / 退出
 //!   - 单实例：命名 Mutex，不占用端口；再次双击桌面图标会唤起已运行实例
 //!   - 大屏地址固定用 127.0.0.1；手机访问走 ip.txt 里的局域网地址
 //!
@@ -105,13 +105,16 @@ fn set_display_mode(mode: DisplayMode) {
     log_line(&format!("显示模式切换为 {}", text));
 }
 
-/// 手机可访问的扫码页地址：从服务自动生成的 ip.txt 读取
-fn qr_url() -> String {
+/// 学生积分管理页地址：从服务自动生成的 ip.txt 读取（兼容旧键名「积分兑换:」「扫码页:」）
+fn redeem_url() -> String {
     let ip_txt = app_dir().join("ip.txt");
     if let Ok(content) = std::fs::read_to_string(&ip_txt) {
         for line in content.lines() {
             let line = line.trim();
-            if let Some(v) = line.strip_prefix("扫码页:") {
+            if let Some(v) = line.strip_prefix("积分管理:")
+                .or_else(|| line.strip_prefix("积分兑换:"))
+                .or_else(|| line.strip_prefix("扫码页:"))
+            {
                 let v = v.trim();
                 if v.starts_with("http://") || v.starts_with("https://") {
                     return v.to_string();
@@ -123,12 +126,12 @@ fn qr_url() -> String {
             if let Some(v) = line.strip_prefix("局域网IP:") {
                 let ip = v.trim();
                 if !ip.is_empty() {
-                    return format!("http://{}:{}/qr", ip, port());
+                    return format!("http://{}:{}/redeem", ip, port());
                 }
             }
         }
     }
-    format!("http://127.0.0.1:{}/qr", port())
+    format!("http://127.0.0.1:{}/redeem", port())
 }
 
 /// 托盘图标：优先用 app_icon.ico（醒目），失败则用代码画的蓝圆点
@@ -475,7 +478,7 @@ fn main() {
         DisplayMode::Edge => "切换显示模式（当前：Edge → 切到轻量原生）",
     };
     let i_mode = MenuItem::new(mode_label, true, None);
-    let i_qr = MenuItem::new("打开扫码页", true, None);
+    let i_qr = MenuItem::new("积分管理", true, None);
     let i_copy = MenuItem::new("复制局域网地址", true, None);
     let i_sep = PredefinedMenuItem::separator();
     let i_quit = MenuItem::new("退出程序", true, None);
@@ -535,9 +538,9 @@ fn main() {
                     i_mode.set_text(new_label);
                     open_display();
                 } else if e.id == id_qr {
-                    // 扫码页用默认浏览器打开（手机可扫），大屏窗口不受影响
-                    let url = qr_url();
-                    log_line(&format!("打开扫码页: {}", url));
+                    // 积分管理页用默认浏览器打开，大屏窗口不受影响
+                    let url = redeem_url();
+                    log_line(&format!("打开积分管理: {}", url));
                     #[cfg(windows)]
                     {
                         use std::os::windows::process::CommandExt;
@@ -548,7 +551,7 @@ fn main() {
                             .spawn();
                     }
                 } else if e.id == id_copy {
-                    copy_to_clipboard(&qr_url());
+                    copy_to_clipboard(&redeem_url());
                 } else if e.id == id_quit {
                     close_display();
                     log_line("退出程序");

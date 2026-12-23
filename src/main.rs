@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use qrcode::QrCode;
@@ -134,6 +134,11 @@ struct RewardReq {
 }
 
 #[derive(Deserialize)]
+struct AvatarPresetReq {
+    avatar: String,
+}
+
+#[derive(Deserialize)]
 struct PetUpdateReq {
     pet_type: Option<String>,
     pet_name: Option<String>,
@@ -219,7 +224,7 @@ async fn admin_auth_middleware(
         // 所有页面本身公开（页面内的写操作接口已单独鉴权；管理后台页面有登录遮罩）
         || method == Method::GET && (path == "/"
             || path == "/display" || path == "/admin" || path == "/report"
-            || path == "/qr" || path.starts_with("/qr/") || path == "/manual"
+            || path == "/qr" || path == "/redeem" || path.starts_with("/qr/") || path == "/manual"
             || path.starts_with("/edit/") || path.starts_with("/static/"))
         || (method == Method::GET && matches!(
             path.as_str(),
@@ -232,7 +237,7 @@ async fn admin_auth_middleware(
             // 学生扫码后的兑换 / 换头像 / 改宠物（加分仅限老师后台，不开放给学生）
             "/api/redeem"
         ))
-        || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/pet")))
+        || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/avatar/preset") || path.ends_with("/pet")))
         || method == Method::OPTIONS;
 
     if public || is_authed(&state, &headers) {
@@ -556,8 +561,13 @@ async fn report_page() -> Html<&'static str> {
     Html(include_str!("report.html"))
 }
 
-async fn qr_page() -> Html<&'static str> {
-    Html(include_str!("qr.html"))
+/// 旧「扫码页」入口统一跳转到学生积分管理页
+async fn qr_redirect() -> axum::response::Redirect {
+    axum::response::Redirect::temporary("/redeem")
+}
+
+async fn redeem_page() -> Html<&'static str> {
+    Html(include_str!("redeem.html"))
 }
 
 fn render_qr_png(url: &str) -> Response {
@@ -957,6 +967,15 @@ async fn api_add_reward(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+async fn api_delete_reward(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    match conn.execute("DELETE FROM rewards WHERE id=?1", params![id]) {
+        Ok(0) => StatusCode::NOT_FOUND,
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 async fn api_redeem(
     State(state): State<AppState>,
     Json(req): Json<RedeemReq>,
@@ -1161,6 +1180,34 @@ async fn api_upload_avatar(
         }
     }
     Err(StatusCode::BAD_REQUEST)
+}
+
+/// 从内置卡通头像中选择（仅允许白名单内的路径）
+async fn api_set_avatar_preset(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<AvatarPresetReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let allowed = [
+        "/static/avatars/default.png",
+        "/static/avatars/1.png",
+        "/static/avatars/2.png",
+        "/static/avatars/3.png",
+        "/static/avatars/4.png",
+        "/static/avatars/5.png",
+        "/static/avatars/6.png",
+    ];
+    if !allowed.contains(&req.avatar.as_str()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    let n = conn
+        .execute("UPDATE students SET avatar_url=?1 WHERE id=?2", params![req.avatar, id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if n == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(serde_json::json!({ "avatar_url": req.avatar })))
 }
 
 fn pet_svg(pet_type: &str, stage: i32) -> String {
@@ -1577,7 +1624,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
 
     let base_url = format!("http://{}:{}", ip, port);
     let ip_txt = format!(
-        "局域网IP: {}\n端口: {}\n大屏展示: {}/display\n扫码页: {}/qr\n管理后台: {}/admin\n报表: {}/report\n",
+        "局域网IP: {}\n端口: {}\n大屏展示: {}/display\n积分管理: {}/redeem\n管理后台: {}/admin\n报表: {}/report\n",
         ip, port, base_url, base_url, base_url, base_url
     );
     if let Err(e) = std::fs::write("ip.txt", &ip_txt) {
@@ -1603,8 +1650,9 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/password", post(api_admin_change_password))
         .route("/report", get(report_page))
-        .route("/qr", get(qr_page))
+        .route("/qr", get(qr_redirect))
         .route("/qr/:id", get(qr_png))
+        .route("/redeem", get(redeem_page))
         .route("/api/qr/site", get(site_qr_png))
         .route("/api/site_url", get(site_url))
         .route("/api/students", get(api_students).post(api_add_student))
@@ -1614,6 +1662,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/settings/class_name", post(api_set_class_name))
         .route("/api/students/:id/add", post(api_add_points))
         .route("/api/students/:id/avatar", post(api_upload_avatar))
+        .route("/api/students/:id/avatar/preset", post(api_set_avatar_preset))
         .route("/api/students/:id/pet", post(api_update_pet))
         .route("/api/pet_options", get(api_pet_options))
         .route("/api/batch_add", post(api_batch_add))
@@ -1622,6 +1671,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/logs", get(api_logs))
         .route("/api/logs/:id/undo", post(api_undo_log))
         .route("/api/rewards", get(api_rewards).post(api_add_reward))
+        .route("/api/rewards/:id", delete(api_delete_reward))
         .route("/api/redeem", post(api_redeem))
         .route("/api/redemptions", get(api_redemptions))
         .route("/api/redemptions/:id/undo", post(api_undo_redemption))
@@ -1639,7 +1689,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
     log_line(&format!("大屏展示页: {}/display", base_url));
     log_line(&format!("管理后台:   {}/admin", base_url));
     log_line(&format!("积分报表:   {}/report", base_url));
-    log_line(&format!("扫码页:     {}/qr", base_url));
+    log_line(&format!("积分管理:   {}/redeem", base_url));
     log_line(&format!("手机编辑:   {}/edit/<id>", base_url));
     log_line(&format!("监听:       {}", addr));
     log_line("========================================");

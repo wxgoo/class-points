@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8"><title>积分管理</title>
+<style>
+body{font-family:"Comic Sans MS","Microsoft YaHei",sans-serif;padding:0;background:linear-gradient(135deg,#fff3cd,#ffd6e0 45%,#cde7ff);margin:0;color:#3a2d4d}
+.cartoon-nav{position:sticky;top:0;z-index:100;display:flex;justify-content:center;align-items:center;gap:12px;padding:14px 20px;border-bottom:4px dashed rgba(255,255,255,.8);transition:background .6s;box-shadow:0 6px 18px rgba(0,0,0,.08);flex-wrap:wrap}
+.cartoon-nav[data-theme="cloud"]{background:linear-gradient(90deg,#a8e6ff,#ffffff,#a8e6ff)}
+.cartoon-nav[data-theme="rainbow"]{background:linear-gradient(90deg,#ff9aa2,#ffdac1,#e2f0cb,#b5ead7,#c7ceea)}
+.cartoon-nav[data-theme="star"]{background:linear-gradient(90deg,#2b2d6e,#4b3f9e,#2b2d6e)}
+.cartoon-nav[data-theme="lollipop"]{background:linear-gradient(90deg,#ffb7c5,#ffe29a,#ffb7c5)}
+.cartoon-nav[data-theme="whale"]{background:linear-gradient(90deg,#7ec8ff,#b8e3ff,#7ec8ff)}
+.cartoon-nav[data-theme="rocket"]{background:linear-gradient(90deg,#ff8a65,#ffd54f,#ff8a65)}
+.nav-btn{padding:10px 22px;border-radius:999px;background:#fff;color:#5a3d7a;text-decoration:none;font-size:17px;font-weight:bold;border:3px solid #fff;box-shadow:0 4px 0 rgba(0,0,0,.12);transition:.2s;cursor:pointer}
+.nav-btn:hover{transform:translateY(-2px) rotate(-1deg)}
+.nav-btn.active{background:#ffe066;border-color:#ffb703;color:#7a4a00}
+.nav-emoji{display:inline-block;margin-right:6px;animation:float 2.6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(6deg)}}
+.container{padding:20px 26px}
+.head-row{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+h2{color:#ff6b9d;margin:0}
+.sub{color:#7d6f96;font-size:14px;margin:4px 0 0}
+.search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:3px solid #fff;border-radius:20px;padding:10px 14px;box-shadow:0 6px 0 rgba(0,0,0,.06);margin-bottom:16px}
+.search input{padding:8px 14px;border:2px solid #d9c9f0;border-radius:999px;font-size:15px;outline:none;font-family:inherit;min-width:220px}
+.search button{border:none;border-radius:999px;padding:8px 16px;background:#ff8fab;color:#fff;font-weight:bold;font-family:inherit;font-size:14px;cursor:pointer;box-shadow:0 3px 0 #e06c8a}
+.panel-title{font-size:17px;font-weight:bold;color:#5a3d7a;margin:0 0 10px}
+.rewards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.gift{background:#fff;border:3px solid #ffd6e8;border-radius:18px;padding:10px 16px;min-width:140px;box-shadow:0 5px 0 rgba(0,0,0,.06);text-align:center}
+.gift .g-name{font-weight:bold;color:#4a3b6b;font-size:16px}
+.gift .g-cost{color:#ff6b9d;font-weight:bold;font-size:14px;margin-top:4px}
+.gift .g-stock{color:#9b8db0;font-size:12px;margin-top:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.stu{background:#fff;border:4px solid #fff;border-radius:22px;padding:14px;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 26px rgba(0,0,0,.08);display:flex;flex-direction:column;gap:8px}
+.stu-top{display:flex;align-items:center;gap:12px}
+.ava-wrap{position:relative;cursor:pointer;flex-shrink:0}
+.ava{width:74px;height:74px;border-radius:50%;object-fit:cover;border:4px solid #ffd166;background:#fff;display:block}
+.ava-edit{position:absolute;bottom:-4px;right:-4px;background:#ff6b9d;color:#fff;border-radius:999px;font-size:11px;padding:2px 6px;font-weight:bold;white-space:nowrap}
+.stu-name{font-size:18px;font-weight:bold;color:#4a3b6b}
+.stu-meta{font-size:12px;color:#9b8db0}
+.pts{font-size:28px;font-weight:bold;color:#ff6b9d;line-height:1.1}
+.pts small{font-size:12px;color:#9b8db0;font-weight:normal;margin-left:6px}
+.gifts{display:flex;flex-wrap:wrap;gap:6px;border-top:2px dashed #f0e4f7;padding-top:8px}
+.gbtn{border:2px solid #ffd6e8;background:#fff0f5;color:#7a4a00;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:bold;cursor:pointer;font-family:inherit;transition:.15s}
+.gbtn:hover:not(:disabled){background:#ffe066;border-color:#ffb703;transform:translateY(-2px)}
+.gbtn:disabled{background:#f3f0f7;border-color:#e6e0ee;color:#b3a8c4;cursor:not-allowed}
+.empty{color:#9b8db0;text-align:center;padding:30px;font-size:16px}
+/* 换头像弹窗 */
+.mask{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(40,25,70,.52);backdrop-filter:blur(3px);padding:16px}
+.dlg{position:relative;background:#fff;border:5px solid #ffd6e8;border-radius:26px;padding:22px 26px;text-align:center;box-shadow:0 14px 40px rgba(0,0,0,.25);max-width:420px;width:100%}
+.dlg h3{margin:0 0 4px;color:#ff6b9d;font-size:21px}
+.dlg .who{color:#7d6f96;font-size:14px;margin-bottom:14px}
+.close{position:absolute;top:8px;right:12px;border:none;background:transparent;font-size:26px;color:#9b8db0;cursor:pointer}
+.ava-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.ava-opt{background:#f7f2ff;border:3px solid #e6dcf5;border-radius:14px;padding:8px;cursor:pointer}
+.ava-opt:hover,.ava-opt.sel{border-color:#ff6b9d;background:#fff0f5}
+.ava-opt img{width:62px;height:62px;border-radius:50%;object-fit:cover;display:block;margin:0 auto}
+.ava-opt span{display:block;font-size:12px;color:#7d6f96;margin-top:4px}
+.upload{border:2px dashed #ffc2d9;background:#fff7fb;border-radius:14px;padding:12px;font-size:14px;color:#7d6f96}
+.upload input{margin-top:6px;font-size:13px}
+#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);z-index:100000;background:#5a3d7a;color:#fff;padding:10px 22px;border-radius:999px;font-size:15px;font-weight:bold;box-shadow:0 8px 24px rgba(0,0,0,.2);opacity:0;pointer-events:none;transition:opacity .25s}
+#toast.show{opacity:1}
+</style></head>
+<body>
+<nav class="cartoon-nav" id="cartoonNav" data-theme="lollipop">
+  <a class="nav-btn" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
+  <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
+  <a class="nav-btn active" href="/redeem"><span class="nav-emoji">🌟</span>积分管理</a>
+  <button class="nav-btn" onclick="showSiteQr()"><span class="nav-emoji">📲</span>手机扫码进站</button>
+  <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
+  <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
+  <a class="nav-btn" href="/admin"><span class="nav-emoji">⚙️</span>管理后台</a>
+</nav>
+
+<div class="container">
+  <div class="head-row">
+    <div>
+      <h2>🌟 学生积分管理</h2>
+      <p class="sub">查看每位学生积分、更换头像，并可用积分兑换礼物 · 学生无需手机，老师在大屏或电脑上代操作</p>
+    </div>
+  </div>
+
+  <div class="search">
+    <input id="kw" type="text" placeholder="搜索学生姓名 / 学号 / 分组" oninput="renderStudents()">
+    <button onclick="loadAll()">🔄 刷新</button>
+    <span class="sub" id="summary"></span>
+  </div>
+
+  <div class="panel-title">学生积分与头像（点击头像即可更换）</div>
+  <div class="grid" id="grid"></div>
+
+  <div class="panel-title" style="margin-top:24px">可兑换礼物一览（在管理后台「奖品管理」中增删；兑换按钮在每位学生卡片上）</div>
+  <div class="rewards" id="rewards"></div>
+</div>
+
+<div id="avatarDlg" class="mask" style="display:none">
+  <div class="dlg">
+    <button class="close" type="button" onclick="closeAvatarDlg()">&times;</button>
+    <h3>🖼 更换头像</h3>
+    <div class="who" id="avaWho"></div>
+    <div class="ava-grid" id="avaGrid"></div>
+    <div class="upload">
+      或上传照片：<br><input type="file" id="avaFile" accept="image/*" onchange="uploadAvatar()">
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const themes=['cloud','rainbow','star','lollipop','whale','rocket'];
+function randomTheme(){
+  const nav=document.getElementById('cartoonNav');
+  const others=themes.filter(t=>t!==nav.dataset.theme);
+  nav.dataset.theme=others[Math.floor(Math.random()*others.length)];
+}
+randomTheme();
+
+const PRESETS=[
+  {url:'/static/avatars/1.png',label:'头像 1'},
+  {url:'/static/avatars/2.png',label:'头像 2'},
+  {url:'/static/avatars/3.png',label:'头像 3'},
+  {url:'/static/avatars/4.png',label:'头像 4'},
+  {url:'/static/avatars/5.png',label:'头像 5'},
+  {url:'/static/avatars/6.png',label:'头像 6'},
+  {url:'/static/avatars/default.png',label:'默认'}
+];
+let students=[], rewards=[], avatarStudent=null;
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+let toastTimer=null;
+function toast(msg){
+  const t=document.getElementById('toast');
+  t.textContent=msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>t.classList.remove('show'),2600);
+}
+async function loadAll(){
+  const [s,r]=await Promise.all([
+    fetch('/api/students',{cache:'no-store'}).then(x=>x.json()),
+    fetch('/api/rewards',{cache:'no-store'}).then(x=>x.json())
+  ]);
+  students=s; rewards=r;
+  renderRewards(); renderStudents();
+}
+function renderRewards(){
+  const el=document.getElementById('rewards');
+  if(!rewards.length){el.innerHTML='<div class="empty">还没有奖品，请在管理后台「奖品管理」添加</div>';return;}
+  el.innerHTML=rewards.map(r=>`<div class="gift">
+    <div class="g-name">🎁 ${esc(r.name)}</div>
+    <div class="g-cost">${r.cost} 分</div>
+    <div class="g-stock">${r.stock<0?'库存不限':'剩余 '+r.stock}</div>
+  </div>`).join('');
+}
+function renderStudents(){
+  const kw=document.getElementById('kw').value.trim().toLowerCase();
+  const list=students.filter(s=>!kw||s.name.toLowerCase().includes(kw)||(s.student_no||'').toLowerCase().includes(kw)||(s.group_name||'').toLowerCase().includes(kw));
+  const total=students.reduce((a,s)=>a+(s.points||0),0);
+  document.getElementById('summary').textContent=`共 ${students.length} 人，累计 ${total} 分${kw?'，筛选 '+list.length+' 人':''}`;
+  const grid=document.getElementById('grid');
+  if(!list.length){grid.innerHTML='<div class="empty">没有匹配的学生</div>';return;}
+  grid.innerHTML=list.map(s=>{
+    const btns=rewards.map(r=>{
+      const ok=s.available_points>=r.cost && r.stock!==0;
+      return `<button class="gbtn" ${ok?'':'disabled'} onclick="redeem(${s.id},${r.id})">${esc(r.name)} · ${r.cost}分</button>`;
+    }).join('');
+    return `<div class="stu">
+      <div class="stu-top">
+        <div class="ava-wrap" onclick="openAvatarDlg(${s.id})" title="点击更换头像">
+          <img class="ava" src="${esc(s.avatar_url)}" onerror="this.src='/static/avatars/default.png'">
+          <span class="ava-edit">换头像</span>
+        </div>
+        <div>
+          <div class="stu-name">${esc(s.name)}</div>
+          <div class="stu-meta">${esc(s.student_no||'')} ${esc(s.group_name||'')}</div>
+          <div class="pts">${s.available_points}<small>可用积分 / 总 ${s.points}</small></div>
+        </div>
+      </div>
+      <div class="gifts">${btns||'<span class="sub">暂无可兑换礼物</span>'}</div>
+    </div>`;
+  }).join('');
+}
+async function redeem(sid,rid){
+  const s=students.find(x=>x.id===sid), r=rewards.find(x=>x.id===rid);
+  const sname=s?s.name:'', rname=r?r.name:'', cost=r?r.cost:0;
+  const res=await fetch('/api/redeem',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({student_id:sid,reward_id:rid})});
+  if(res.ok){toast(`✓ 已为 ${sname} 兑换「${rname}」，扣 ${cost} 分`);await loadAll();}
+  else{const d=await res.json().catch(()=>({}));toast('✗ '+(d.error||'兑换失败'));}
+}
+function openAvatarDlg(sid){
+  avatarStudent=students.find(s=>s.id===sid);
+  if(!avatarStudent)return;
+  document.getElementById('avaWho').textContent='正在为 '+avatarStudent.name+' 更换头像';
+  document.getElementById('avaGrid').innerHTML=PRESETS.map(p=>
+    `<div class="ava-opt ${avatarStudent.avatar_url===p.url?'sel':''}" onclick="pickPreset('${p.url}')">
+      <img src="${p.url}" alt="${p.label}"><span>${p.label}</span>
+    </div>`).join('');
+  document.getElementById('avaFile').value='';
+  document.getElementById('avatarDlg').style.display='flex';
+}
+function closeAvatarDlg(){document.getElementById('avatarDlg').style.display='none';avatarStudent=null;}
+document.getElementById('avatarDlg').addEventListener('click',e=>{if(e.target.id==='avatarDlg')closeAvatarDlg();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&avatarStudent)closeAvatarDlg();});
+async function pickPreset(url){
+  if(!avatarStudent)return;
+  const sid=avatarStudent.id, name=avatarStudent.name;
+  const res=await fetch('/api/students/'+sid+'/avatar/preset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar:url})});
+  if(res.ok){toast('✓ 已为 '+name+' 更换头像');closeAvatarDlg();await loadAll();}
+  else toast('✗ 更换失败');
+}
+async function uploadAvatar(){
+  if(!avatarStudent)return;
+  const f=document.getElementById('avaFile').files[0];if(!f)return;
+  const sid=avatarStudent.id, name=avatarStudent.name;
+  const fd=new FormData();fd.append('file',f);
+  const res=await fetch('/api/students/'+sid+'/avatar',{method:'POST',body:fd});
+  if(res.ok){toast('✓ 已为 '+name+' 上传新头像');closeAvatarDlg();await loadAll();}
+  else toast('✗ 上传失败');
+}
+loadAll();
+</script><script src="/static/site_qr.js"></script></body></html>
