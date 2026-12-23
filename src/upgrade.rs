@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 当前程序版本（与 Cargo.toml version 及 Gitee Release tag vX.Y.Z 对应）
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 /// Gitee 公开仓库
 pub const GITEE_REPO: &str = "wxgoo/class-points";
 const GITEE_API_LATEST: &str = "https://gitee.com/api/v5/repos/wxgoo/class-points/releases/latest";
@@ -255,8 +255,9 @@ pub fn start_upgrade(info: &UpgradeInfo) -> Result<String, String> {
         return Err("下载的安装包校验失败，请稍后重试或手动前往 Gitee 下载".into());
     }
 
-    let dir_arg = format!("--dir={}", dir.to_string_lossy());
-    let args = [dir_arg.as_str(), "--no-pause", "--elevated"];
+    // 使用 NSIS 通用静默参数 /S /D=<目录>，installer/setup 均支持
+    let dir_arg = format!("/D={}", dir.to_string_lossy());
+    let args = ["/S", dir_arg.as_str()];
 
     let launched = if is_admin() {
         // 服务以 LocalSystem 运行，本身已是管理员，直接启动即可（无需 UAC 弹窗）
@@ -272,7 +273,7 @@ pub fn start_upgrade(info: &UpgradeInfo) -> Result<String, String> {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let params = format!(
-            "\"{}\" --dir=\"{}\" --no-pause --elevated",
+            "\"{}\" /S /D=\"{}\"",
             exe_path.to_string_lossy(),
             dir.to_string_lossy()
         );

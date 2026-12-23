@@ -29,11 +29,19 @@
 
 双击 `setup.exe` 即开始安装，会弹 UAC 提权，点"是"。安装时会问一次安装目录：直接回车用默认 `D:\ClassPoints`，或输入其他路径后回车。
 
-命令行静默安装：
+静默安装（NSIS 通用 `/S` + `/D=` 格式，不询问路径、不等待回车）：
 
 ```text
-setup.exe --dir=D:\ClassPoints
+setup.exe /S
+setup.exe /S /D=D:\ClassPoints
+小星星积分榜_一键安装包.exe /S
+小星星积分榜_一键安装包.exe /S /D=D:\ClassPoints
 ```
+
+- `/S`（不区分大小写 `/s`，也兼容 `--silent`）：静默安装，关键步骤记入安装目录 `install.log`
+- `/D=<目录>`（也兼容旧参数 `--dir=<目录>`）：指定安装目录，不带 `/D=` 时用默认 `D:\ClassPoints`
+- 静默卸载：`小星星积分榜_一键安装包.exe uninstall /S` 或 `setup.exe uninstall /S`
+- UAC 提权弹窗由 Windows 安全机制决定，无法静默跳过；程序本身不再有任何交互停顿
 
 安装自动完成：复制文件、放行防火墙 TCP 3000-3100、注册开机自启服务、崩溃 3 秒自动重启、创建桌面快捷方式、注册 Windows 卸载入口。程序和数据（名单、积分、数据库 `class_points.db`）都放在安装目录里。
 
@@ -42,13 +50,13 @@ setup.exe --dir=D:\ClassPoints
 `小星星积分榜_一键安装包.exe` 是单个自解压安装文件，内含全部程序与资源，无需一并发送其他文件：
 
 - 双击即自动申请管理员权限、解压到临时目录并调用 `setup.exe` 完成安装，结束后自动清理临时文件
-- 安装过程与直接运行 `setup.exe` 一致（可交互改安装路径，或命令行 `小星星积分榜_一键安装包.exe --dir=D:\ClassPoints` 静默安装）
+- 支持上述全部 `/S`、`/D=` 静默参数，参数会完整透传给 `setup.exe`
 - 开发打包命令：`installer.exe --pack <程序包目录> <输出exe>`
 
 ### 从 Release 下载一键安装包
 
-- Gitee：https://gitee.com/wxgoo/class-points/releases/tag/v1.0.0 （附件 `小星星积分榜_一键安装包.exe`）
-- GitHub：https://github.com/wxgoo/class-points/releases/tag/v1.0.0 （附件 `ClassPoints_Setup_v1.0.0.exe`）
+- Gitee：https://gitee.com/wxgoo/class-points/releases/tag/v1.0.2 （附件 `小星星积分榜_一键安装包.exe`）
+- GitHub：https://github.com/wxgoo/class-points/releases/tag/v1.0.2 （附件 `ClassPoints_Installer_v1.0.2.exe`）
 
 ## 卸载 —— 走 Windows 设置（`setup` 只负责安装）
 

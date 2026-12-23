@@ -6,9 +6,11 @@
 //!
 //! 用法：
 //!   setup.exe                      安装（交互询问路径，回车用默认 D:\ClassPoints）
-//!   setup.exe --dir="D:\xxx"       指定目录安装，不询问
+//!   setup.exe /S                   静默安装到默认目录 D:\ClassPoints
+//!   setup.exe /S /D=D:\xxx         静默安装到指定目录（NSIS 通用格式）
+//!   setup.exe --dir="D:\xxx"       指定目录安装，不询问（兼容旧参数）
 //!   setup.exe uninstall            卸载（内部/系统卸载入口调用）
-//!   setup.exe uninstall --no-pause 卸载且不等待回车（系统卸载入口调用）
+//!   setup.exe uninstall /S         静默卸载，不等待回车
 //!
 //! 安装内容：
 //!   1. 复制 class_points.exe / launcher.exe / native_display.exe / setup.exe / static 到安装目录
@@ -27,6 +29,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use windows::core::{GUID, HSTRING, Interface};
@@ -72,8 +75,54 @@ const SHORTCUT_NAME: &str = "小星星积分榜.lnk";
 /// Windows「应用和功能」卸载注册表项
 const UNINST_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ClassPoints";
 
+/// 静默安装标志（/S、/s、-S、--silent）
+static SILENT: AtomicBool = AtomicBool::new(false);
+
+fn is_silent() -> bool {
+    SILENT.load(Ordering::Relaxed)
+}
+
+fn is_silent_arg(a: &str) -> bool {
+    matches!(a, "/S" | "/s" | "-S" | "-s" | "--silent")
+}
+
+/// 解析安装目录参数：兼容 NSIS 的 /D=路径 与旧版 --dir=路径
+fn parse_dir_arg(args: &[String]) -> Option<PathBuf> {
+    for a in args {
+        let v = a
+            .strip_prefix("--dir=")
+            .or_else(|| a.strip_prefix("/D="))
+            .or_else(|| a.strip_prefix("/d="))
+            .or_else(|| a.strip_prefix("-D="));
+        if let Some(v) = v {
+            let v = v.trim().trim_matches('"').trim();
+            if !v.is_empty() {
+                return Some(PathBuf::from(v));
+            }
+        }
+    }
+    None
+}
+
+/// 静默模式下把关键步骤写入安装目录 install.log，便于无人值守时排查
+fn silent_log(msg: &str) {
+    if !is_silent() {
+        return;
+    }
+    use std::io::Write;
+    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(install_dir().join("install.log"))
+    {
+        let _ = writeln!(f, "[{}] {}", ts, msg);
+    }
+}
+
 fn step(msg: &str) {
     println!("\n==> {}", msg);
+    silent_log(msg);
 }
 
 /// 是否以管理员身份运行
@@ -212,7 +261,7 @@ fn register_uninstall_info(dir: &Path, setup_path: &Path) {
     let entries: [(&str, String); 6] = [
         ("DisplayName", "小星星积分榜".to_string()),
         ("DisplayIcon", icon),
-        ("DisplayVersion", "1.0.1".to_string()),
+        ("DisplayVersion", "1.0.2".to_string()),
         ("Publisher", "ClassPoints".to_string()),
         ("InstallLocation", location),
         ("UninstallString", uninst),
@@ -506,18 +555,19 @@ fn main() {
         .skip(1)
         .map(|s| s.to_string_lossy().to_string())
         .collect();
-    let no_pause = arg_str.iter().any(|a| a == "--no-pause");
+    let silent = arg_str.iter().any(|a| is_silent_arg(a));
+    SILENT.store(silent, Ordering::Relaxed);
+    let no_pause = silent || arg_str.iter().any(|a| a == "--no-pause");
     let elevated = arg_str.iter().any(|a| a == "--elevated");
-    let is_uninstall = arg_str.iter().any(|a| a.eq_ignore_ascii_case("uninstall"));
+    let is_uninstall = arg_str
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("uninstall") || a.eq_ignore_ascii_case("/uninstall"));
 
-    // 解析 --dir=路径（安装目录，避开 C 盘还原卡）
-    let dir_arg = arg_str.iter().find_map(|a| a.strip_prefix("--dir=").map(|v| v.to_string()));
+    // 解析 /D=路径 或 --dir=路径（安装目录，避开 C 盘还原卡）
     let mut dir_from_arg = false;
-    if let Some(ref d) = dir_arg {
-        if !d.trim().is_empty() {
-            set_install_dir(PathBuf::from(d.trim()));
-            dir_from_arg = true;
-        }
+    if let Some(d) = parse_dir_arg(&arg_str) {
+        set_install_dir(d);
+        dir_from_arg = true;
     }
 
     // 系统卸载入口调用时，从注册表恢复安装目录
@@ -529,8 +579,8 @@ fn main() {
         }
     }
 
-    // 双击安装：只问一次路径，回车用默认；命令行带 --dir 则不再询问
-    if !is_uninstall && !dir_from_arg {
+    // 双击安装：只问一次路径，回车用默认；静默模式或带 /D=、--dir= 则不询问
+    if !is_uninstall && !dir_from_arg && !silent {
         println!("========================================");
         println!("      小星星积分榜  安装程序");
         println!("========================================");
@@ -554,28 +604,47 @@ fn main() {
     if !elevated && !is_admin() {
         println!("需要管理员权限，正在请求提权...");
         io::stdout().flush().ok();
-        let mut extra = String::new();
-        if is_uninstall {
-            extra.push_str("uninstall");
+        // 透传全部原始参数（含 /S、/D=、uninstall），避免静默标志在提权后丢失
+        let mut parts: Vec<String> = Vec::new();
+        for a in arg_str.iter().skip(1) {
+            if a == "--elevated" {
+                continue;
+            }
+            let s = a.trim();
+            if s.is_empty() {
+                continue;
+            }
+            parts.push(if s.contains(' ') || s.contains('"') {
+                format!("\"{}\"", s.replace('"', "\\\""))
+            } else {
+                s.to_string()
+            });
         }
-        extra.push_str(&format!(" --dir=\"{}\"", install_dir().to_string_lossy()));
-        extra.push_str(" --elevated");
-        if no_pause {
-            extra.push_str(" --no-pause");
+        if !dir_from_arg {
+            parts.push(format!("--dir=\"{}\"", install_dir().to_string_lossy()));
         }
-        if relaunch_elevated(&extra) {
+        parts.push("--elevated".to_string());
+        if relaunch_elevated(&parts.join(" ")) {
             return;
         }
         println!("提权失败，请右键 setup.exe 选择「以管理员身份运行」。");
-        pause();
+        if !no_pause {
+            pause();
+        }
         return;
     }
 
+    silent_log(&format!(
+        "开始{}，目录: {}",
+        if is_uninstall { "卸载" } else { "安装" },
+        install_dir().display()
+    ));
     if is_uninstall {
         uninstall();
     } else {
         install();
     }
+    silent_log(if is_uninstall { "卸载完成" } else { "安装完成" });
 
     if !no_pause {
         pause();

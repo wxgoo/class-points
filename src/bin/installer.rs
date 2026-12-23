@@ -9,8 +9,10 @@
 //!
 //! 用法：
 //!   installer.exe                              安装（交互询问路径，回车用默认 D:\ClassPoints）
-//!   installer.exe --dir=D:\ClassPoints          静默指定安装目录
-//!   installer.exe uninstall                     卸载（透传给 setup.exe）
+//!   installer.exe /S                           静默安装到默认目录 D:\ClassPoints
+//!   installer.exe /S /D=D:\ClassPoints         静默安装到指定目录（NSIS 通用格式）
+//!   installer.exe --dir=D:\ClassPoints         静默指定安装目录（兼容旧参数）
+//!   installer.exe uninstall /S                 静默卸载（透传给 setup.exe）
 //!   installer.exe --pack <程序包目录> <输出exe>  开发打包模式，生成单文件安装包
 
 use std::ffi::OsString;
@@ -250,17 +252,24 @@ fn main() {
     }
 
     let is_elevated = args.iter().any(|a| a == "--elevated");
-    let forwarded: Vec<OsString> = all_args
+    let silent = args.iter().any(|a| matches!(a.as_str(), "/S" | "/s" | "-S" | "-s" | "--silent"));
+    let mut forwarded: Vec<OsString> = all_args
         .iter()
         .skip(1)
         .filter(|a| a.to_string_lossy() != "--elevated")
         .cloned()
         .collect();
+    // /S 静默安装：透传全部参数并禁掉结尾 pause
+    if silent && !args.iter().any(|a| a == "--no-pause") {
+        forwarded.push(OsString::from("--no-pause"));
+    }
 
     // 先提权，再用管理员身份解压和运行 setup.exe，避免临时目录权限问题
     if !is_elevated && !is_admin() {
-        println!("需要管理员权限，正在请求提权...");
-        io::stdout().flush().ok();
+        if !silent {
+            println!("需要管理员权限，正在请求提权...");
+            io::stdout().flush().ok();
+        }
         if relaunch_elevated(&forwarded) {
             return;
         }
@@ -292,10 +301,12 @@ fn main() {
         std::process::exit(1);
     }
 
-    println!("========================================");
-    println!("      小星星积分榜  一键安装包");
-    println!("========================================");
-    println!("正在解压程序文件...");
+    if !silent {
+        println!("========================================");
+        println!("      小星星积分榜  一键安装包");
+        println!("========================================");
+        println!("正在解压程序文件...");
+    }
     if let Err(e) = extract_zip(&payload, &tmp) {
         eprintln!("解压失败: {}", e);
         let _ = fs::remove_dir_all(&tmp);
@@ -309,7 +320,9 @@ fn main() {
         std::process::exit(1);
     }
 
-    println!("开始安装...\n");
+    if !silent {
+        println!("开始安装...\n");
+    }
     let status = Command::new(&setup_exe)
         .args(&forwarded)
         .arg("--elevated")
@@ -318,7 +331,11 @@ fn main() {
 
     let _ = fs::remove_dir_all(&tmp);
     match status {
-        Ok(s) if s.success() => println!("\n安装流程已结束。"),
+        Ok(s) if s.success() => {
+            if !silent {
+                println!("\n安装流程已结束。");
+            }
+        }
         Ok(s) => {
             eprintln!("\n安装程序返回失败: {}", s);
             std::process::exit(1);
