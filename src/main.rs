@@ -94,6 +94,7 @@ struct Reward {
     name: String,
     cost: i32,
     stock: i32,
+    valid_days: i32,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +125,7 @@ struct RuleReq {
 struct RedeemReq {
     student_id: i64,
     reward_id: i64,
+    use_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +133,31 @@ struct RewardReq {
     name: String,
     cost: i32,
     stock: Option<i32>,
+    valid_days: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct UseDateReq {
+    use_date: String,
+}
+
+#[derive(Deserialize)]
+struct ValidDaysReq {
+    valid_days: i32,
+}
+
+/// 奖品券有效天数默认值（可在管理后台为每个奖品单独设置，0 表示不限期）
+fn default_valid_days() -> i32 {
+    7
+}
+
+fn today_str() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// 校验 YYYY-MM-DD 日期字符串
+fn is_valid_date(s: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
 
 #[derive(Deserialize)]
@@ -233,12 +260,14 @@ async fn admin_auth_middleware(
                 | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
                 | "/api/site_url"
         ))
+        || (method == Method::GET && path == "/api/redemptions/active")
         || (method == Method::POST && matches!(
             path.as_str(),
             // 学生扫码后的兑换 / 换头像 / 改宠物（加分仅限老师后台，不开放给学生）
             "/api/redeem"
         ))
-        || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/avatar/preset") || path.ends_with("/pet")))
+        || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/avatar/preset") || path.ends_with("/pet")
+            || path.ends_with("/use_date") || path.ends_with("/use")))
         || method == Method::OPTIONS;
 
     if public || is_authed(&state, &headers) {
@@ -318,7 +347,8 @@ fn init_db() -> Connection {
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              name TEXT NOT NULL,
              cost INTEGER NOT NULL,
-             stock INTEGER NOT NULL DEFAULT -1
+             stock INTEGER NOT NULL DEFAULT -1,
+             valid_days INTEGER NOT NULL DEFAULT 7
          );
 
          CREATE TABLE IF NOT EXISTS redemptions (
@@ -328,7 +358,11 @@ fn init_db() -> Connection {
              reward_name TEXT NOT NULL,
              cost INTEGER NOT NULL,
              created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-             undone INTEGER NOT NULL DEFAULT 0
+             undone INTEGER NOT NULL DEFAULT 0,
+             use_date TEXT NOT NULL DEFAULT '',
+             expire_date TEXT NOT NULL DEFAULT '',
+             used INTEGER NOT NULL DEFAULT 0,
+             used_at TEXT NOT NULL DEFAULT ''
          );
 
          CREATE TABLE IF NOT EXISTS settings (
@@ -342,6 +376,17 @@ fn init_db() -> Connection {
     let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_name TEXT NOT NULL DEFAULT ''", []);
     // 兼容旧数据库：操作人（学科）字段
     let _ = conn.execute("ALTER TABLE point_logs ADD COLUMN operator TEXT NOT NULL DEFAULT ''", []);
+    // 兼容旧数据库：奖品券有效期 / 指定使用日期 / 核销状态
+    let _ = conn.execute("ALTER TABLE rewards ADD COLUMN valid_days INTEGER NOT NULL DEFAULT 7", []);
+    let _ = conn.execute("ALTER TABLE redemptions ADD COLUMN use_date TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE redemptions ADD COLUMN expire_date TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE redemptions ADD COLUMN used INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE redemptions ADD COLUMN used_at TEXT NOT NULL DEFAULT ''", []);
+    // 历史兑换记录回填到期日（兑换时间 +7 天），过期券自动从学生卡片消失
+    let _ = conn.execute(
+        "UPDATE redemptions SET expire_date = date(created_at, '+7 days') WHERE expire_date = '' AND created_at != ''",
+        [],
+    );
 
     let rule_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM point_rules", [], |r| r.get(0))
@@ -997,7 +1042,7 @@ async fn api_undo_log(Path(id): Path<i64>, State(state): State<AppState>) -> Sta
 
 async fn api_rewards(State(state): State<AppState>) -> Json<Vec<Reward>> {
     let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare("SELECT id,name,cost,stock FROM rewards ORDER BY id").unwrap();
+    let mut stmt = conn.prepare("SELECT id,name,cost,stock,valid_days FROM rewards ORDER BY id").unwrap();
     let rows = stmt
         .query_map([], |r| {
             Ok(Reward {
@@ -1005,6 +1050,7 @@ async fn api_rewards(State(state): State<AppState>) -> Json<Vec<Reward>> {
                 name: r.get(1)?,
                 cost: r.get(2)?,
                 stock: r.get(3)?,
+                valid_days: r.get::<_, Option<i32>>(4)?.unwrap_or(7),
             })
         })
         .unwrap();
@@ -1017,11 +1063,28 @@ async fn api_add_reward(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let conn = state.db.lock().unwrap();
     conn.execute(
-        "INSERT INTO rewards (name, cost, stock) VALUES (?1,?2,?3)",
-        params![req.name, req.cost, req.stock.unwrap_or(-1)],
+        "INSERT INTO rewards (name, cost, stock, valid_days) VALUES (?1,?2,?3,?4)",
+        params![req.name, req.cost, req.stock.unwrap_or(-1), req.valid_days.unwrap_or_else(default_valid_days).max(0)],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// 修改奖品有效天数（0 表示不限期）
+async fn api_update_reward_valid_days(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<ValidDaysReq>,
+) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    match conn.execute(
+        "UPDATE rewards SET valid_days=?1 WHERE id=?2",
+        params![req.valid_days.max(0), id],
+    ) {
+        Ok(0) => StatusCode::NOT_FOUND,
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 async fn api_delete_reward(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
@@ -1038,12 +1101,12 @@ async fn api_redeem(
     Json(req): Json<RedeemReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let conn = state.db.lock().unwrap();
-    let rw: Option<(String, i32, i32)> = conn
-        .query_row("SELECT name,cost,stock FROM rewards WHERE id=?1", params![req.reward_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let rw: Option<(String, i32, i32, i32)> = conn
+        .query_row("SELECT name,cost,stock,valid_days FROM rewards WHERE id=?1", params![req.reward_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i32>>(3)?.unwrap_or(7)))
         })
         .ok();
-    let (name, cost, stock) = match rw {
+    let (name, cost, stock, valid_days) = match rw {
         Some(v) => v,
         None => return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"奖品不存在"})))),
     };
@@ -1056,9 +1119,27 @@ async fn api_redeem(
     if available < cost {
         return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"可用积分不足"}))));
     }
+    let today = chrono::Local::now().date_naive();
+    let expire_date = if valid_days > 0 {
+        (today + chrono::Duration::days(valid_days as i64)).format("%Y-%m-%d").to_string()
+    } else {
+        String::new()
+    };
+    let use_date = req.use_date.unwrap_or_default().trim().to_string();
+    if !use_date.is_empty() {
+        if !is_valid_date(&use_date) {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"使用日期格式不正确"}))));
+        }
+        if use_date < today.format("%Y-%m-%d").to_string() {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"使用日期不能早于今天"}))));
+        }
+        if !expire_date.is_empty() && use_date > expire_date {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"使用日期不能超过到期日"}))));
+        }
+    }
     conn.execute(
-        "INSERT INTO redemptions (student_id, reward_id, reward_name, cost) VALUES (?1,?2,?3,?4)",
-        params![req.student_id, req.reward_id, name, cost],
+        "INSERT INTO redemptions (student_id, reward_id, reward_name, cost, use_date, expire_date) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![req.student_id, req.reward_id, name, cost, use_date, expire_date],
     )
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"写记录失败"}))))?;
     conn.execute(
@@ -1069,27 +1150,133 @@ async fn api_redeem(
     if stock > 0 {
         conn.execute("UPDATE rewards SET stock = stock - 1 WHERE id=?1", params![req.reward_id]).ok();
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true, "expire_date": expire_date })))
+}
+
+/// 学生卡片展示：未使用、未撤销、未过期的奖品券（过期自动隐藏）
+async fn api_active_redemptions(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
+    let conn = state.db.lock().unwrap();
+    let today = today_str();
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.student_id, s.name, r.reward_name, r.cost, r.created_at,
+                    r.use_date, r.expire_date,
+                    CASE WHEN r.expire_date='' THEN -1
+                         ELSE CAST(julianday(r.expire_date)-julianday(?1) AS INTEGER) END AS days_left
+             FROM redemptions r LEFT JOIN students s ON r.student_id=s.id
+             WHERE r.undone=0 AND r.used=0 AND (r.expire_date='' OR r.expire_date >= ?1)
+             ORDER BY r.expire_date='' DESC, r.expire_date ASC, r.id DESC",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map(params![today], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "student_id": r.get::<_, i64>(1)?,
+                "student_name": r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                "reward_name": r.get::<_, String>(3)?,
+                "cost": r.get::<_, i32>(4)?,
+                "created_at": r.get::<_, String>(5)?,
+                "use_date": r.get::<_, String>(6)?,
+                "expire_date": r.get::<_, String>(7)?,
+                "days_left": r.get::<_, i32>(8)?
+            }))
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// 为奖品券指定或清除使用日期
+async fn api_set_redemption_use_date(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<UseDateReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let conn = state.db.lock().unwrap();
+    let row: Option<(String, i32, i32)> = conn
+        .query_row(
+            "SELECT expire_date, undone, used FROM redemptions WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let (expire_date, undone, used) = match row {
+        Some(v) => v,
+        None => return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"奖品券不存在"})))),
+    };
+    if undone != 0 || used != 0 {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"该奖品券已失效"}))));
+    }
+    let d = req.use_date.trim();
+    let today = today_str();
+    if !d.is_empty() {
+        if !is_valid_date(d) {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"日期格式不正确"}))));
+        }
+        if d < today.as_str() {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"使用日期不能早于今天"}))));
+        }
+        if !expire_date.is_empty() && d > expire_date.as_str() {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"使用日期不能超过到期日"}))));
+        }
+        if !expire_date.is_empty() && expire_date < today {
+            return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"奖品券已过期"}))));
+        }
+    }
+    match conn.execute("UPDATE redemptions SET use_date=?1 WHERE id=?2", params![d, id]) {
+        Ok(_) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Err(_) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"保存失败"})))),
+    }
+}
+
+/// 标记奖品券为已使用（核销）
+async fn api_use_redemption(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    let today = today_str();
+    match conn.execute(
+        "UPDATE redemptions SET used=1, used_at=datetime('now','localtime')
+         WHERE id=?1 AND undone=0 AND used=0 AND (expire_date='' OR expire_date >= ?2)",
+        params![id, today],
+    ) {
+        Ok(1) => StatusCode::OK,
+        Ok(_) => StatusCode::BAD_REQUEST,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 async fn api_redemptions(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
     let conn = state.db.lock().unwrap();
+    let today = today_str();
     let mut stmt = conn
         .prepare(
-            "SELECT r.id, r.reward_name, r.cost, r.created_at, r.undone, s.name
+            "SELECT r.id, r.reward_name, r.cost, r.created_at, r.undone, s.name,
+                    r.use_date, r.expire_date, r.used, r.used_at
              FROM redemptions r LEFT JOIN students s ON r.student_id=s.id
              ORDER BY r.id DESC LIMIT 200",
         )
         .unwrap();
     let rows = stmt
         .query_map([], |r| {
+            let use_date: String = r.get(6)?;
+            let expire_date: String = r.get(7)?;
+            let used: i32 = r.get(8)?;
+            let undone: i32 = r.get(4)?;
+            let expired = expire_date != "" && expire_date < today;
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
                 "reward_name": r.get::<_, String>(1)?,
                 "cost": r.get::<_, i32>(2)?,
                 "created_at": r.get::<_, String>(3)?,
-                "undone": r.get::<_, i32>(4)?,
-                "student_name": r.get::<_, Option<String>>(5)?.unwrap_or_default()
+                "undone": undone,
+                "student_name": r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                "use_date": use_date,
+                "expire_date": expire_date,
+                "used": used,
+                "used_at": r.get::<_, String>(9)?,
+                "expired": expired
             }))
         })
         .unwrap();
@@ -1730,8 +1917,12 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/logs/:id/undo", post(api_undo_log))
         .route("/api/rewards", get(api_rewards).post(api_add_reward))
         .route("/api/rewards/:id", delete(api_delete_reward))
+        .route("/api/rewards/:id/valid_days", post(api_update_reward_valid_days))
         .route("/api/redeem", post(api_redeem))
         .route("/api/redemptions", get(api_redemptions))
+        .route("/api/redemptions/active", get(api_active_redemptions))
+        .route("/api/redemptions/:id/use_date", post(api_set_redemption_use_date))
+        .route("/api/redemptions/:id/use", post(api_use_redemption))
         .route("/api/redemptions/:id/undo", post(api_undo_redemption))
         .route("/api/report", get(api_report))
         .route("/api/week_gain", get(api_week_gain))

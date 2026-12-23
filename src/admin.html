@@ -121,6 +121,7 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
   <input id="wname" placeholder="奖品名">
   <input id="wcost" type="number" placeholder="所需积分" value="10" style="width:90px">
   <input id="wstock" type="number" placeholder="库存(-1不限)" value="-1" style="width:100px">
+  <input id="wdays" type="number" placeholder="有效天数" value="7" min="0" style="width:90px" title="兑换后奖品券有效天数，0 表示不限期">
   <button onclick="addReward()">添加奖品</button>
 </div>
 
@@ -324,11 +325,19 @@ async function addRule(){
 async function delRule(id){await apiFetch('/api/rules/'+id,{method:'DELETE'});loadRules();}
 async function loadRewards(){
   const list=await (await apiFetch('/api/rewards')).json();
-  document.getElementById('rewardList').innerHTML=list.length?list.map(r=>`<div>${esc(r.name)}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}） <button onclick="delReward(${r.id})">删除</button></div>`).join(''):'<div style="color:#888">暂无奖品，请在下方添加</div>';
+  document.getElementById('rewardList').innerHTML=list.length?list.map(r=>`<div>${esc(r.name)}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}，${r.valid_days>0?r.valid_days+'天有效':'不限期'}）
+    <input type="number" id="vd${r.id}" value="${r.valid_days}" min="0" style="width:62px" title="有效天数，0 表示不限期">
+    <button onclick="setValidDays(${r.id})">改天数</button>
+    <button onclick="delReward(${r.id})">删除</button></div>`).join(''):'<div style="color:#888">暂无奖品，请在下方添加</div>';
 }
 async function addReward(){
-  await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('wname').value,cost:+document.getElementById('wcost').value,stock:+document.getElementById('wstock').value})});
+  await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('wname').value,cost:+document.getElementById('wcost').value,stock:+document.getElementById('wstock').value,valid_days:+document.getElementById('wdays').value})});
   document.getElementById('wname').value='';
+  loadRewards();
+}
+async function setValidDays(id){
+  const v=+document.getElementById('vd'+id).value;
+  await apiFetch('/api/rewards/'+id+'/valid_days',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({valid_days:v})});
   loadRewards();
 }
 async function delReward(id){
@@ -343,7 +352,10 @@ async function loadLogs(){
 async function undoLog(id){await apiFetch('/api/logs/'+id+'/undo',{method:'POST'});loadLogs();loadStudents();}
 async function loadRedemptions(){
   const list=await (await apiFetch('/api/redemptions')).json();
-  document.getElementById('redeemList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>奖品</th><th>扣分</th><th>操作</th></tr>'+list.map(r=>`<tr><td>${r.created_at}</td><td>${r.student_name}</td><td>${r.reward_name}</td><td>${r.cost}</td><td>${r.undone?'已撤销':'<button onclick="undoRedeem('+r.id+')">撤销</button>'}</td></tr>`).join('')+'</table>';
+  document.getElementById('redeemList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>奖品</th><th>扣分</th><th>使用日期</th><th>到期日</th><th>状态</th><th>操作</th></tr>'+list.map(r=>{
+    const st=r.undone?'已撤销':(r.used?'已使用':(r.expired?'已过期':'待使用'));
+    return `<tr><td>${r.created_at}</td><td>${r.student_name}</td><td>${r.reward_name}</td><td>${r.cost}</td><td>${r.use_date||'未指定'}</td><td>${r.expire_date||'不限期'}</td><td>${st}</td><td>${r.undone?'':'<button onclick="undoRedeem('+r.id+')">撤销</button>'}</td></tr>`;
+  }).join('')+'</table>';
 }
 async function undoRedeem(id){await apiFetch('/api/redemptions/'+id+'/undo',{method:'POST'});loadRedemptions();loadRewards();}
 async function changePwd(){
