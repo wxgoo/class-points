@@ -1,0 +1,59 @@
+[package]
+name = "class_points"
+version = "0.1.0"
+edition = "2021"
+
+# 服务主程序：class_points.exe（src/main.rs）
+[[bin]]
+name = "class_points"
+path = "src/main.rs"
+
+# 托盘常驻 + 全屏大屏启动器：launcher.exe（src/bin/launcher.rs）
+[[bin]]
+name = "launcher"
+path = "src/bin/launcher.rs"
+required-features = ["launcher"]
+
+# 原生轻量大屏：native_display.exe（src/bin/native_display.rs），纯 GDI+ 无浏览器内核
+[[bin]]
+name = "native_display"
+path = "src/bin/native_display.rs"
+
+# 安装/卸载工具：setup.exe（src/bin/setup.rs），纯 Rust 替代 ps1 脚本
+[[bin]]
+name = "setup"
+path = "src/bin/setup.rs"
+
+[dependencies]
+axum = { version = "0.7", features = ["multipart"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.5", features = ["fs"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = "0.14"
+image = { version = "0.25", default-features = false, features = ["png"] }
+local-ip-address = "0.6"
+chrono = "0.4"
+windows-service = "0.7"
+
+# 托盘启动器专用依赖（tao 事件循环 + tray-icon 托盘；大屏用系统 Edge --app，无需 WebView2）
+tao = { version = "0.38", optional = true }
+tray-icon = { version = "0.28", optional = true, default-features = false }
+
+# setup.exe 安装工具专用依赖：UAC 提权 + 创建 .lnk 快捷方式 + 找桌面路径
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+] }
+
+[features]
+default = ["launcher"]
+launcher = ["dep:tao", "dep:tray-icon"]

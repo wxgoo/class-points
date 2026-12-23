@@ -1,0 +1,1730 @@
+use axum::{
+    extract::{Multipart, Path, Query, State},
+    body::Body,
+    http::{HeaderMap, Method, Request, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use qrcode::QrCode;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::sync::watch;
+use tower_http::services::ServeDir;
+use std::ffi::OsString;
+use windows_service::{
+    service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
+    },
+    service_control_handler::{self, ServiceControlHandlerResult},
+    service_dispatcher,
+};
+
+#[path = "port_config.rs"]
+mod port_config;
+
+#[derive(Clone)]
+struct AppState {
+    db: Arc<Mutex<Connection>>,
+    base_url: String,
+    /// 已登录管理员的会话 token（内存中，服务重启后需重新登录）
+    admin_sessions: Arc<Mutex<HashSet<String>>>,
+}
+
+#[derive(Clone, Serialize)]
+struct PetInfo {
+    pet_type: String,
+    pet_name: String,
+    stage: i32,
+    level: i32,
+    svg: String,
+    next_threshold: i32,
+    progress: f32,
+}
+
+#[derive(Clone, Serialize)]
+struct Student {
+    id: i64,
+    name: String,
+    student_no: String,
+    group_name: String,
+    points: i32,
+    available_points: i32,
+    avatar_url: String,
+    rank_title: String,
+    pet: PetInfo,
+}
+
+#[derive(Clone, Serialize)]
+struct PointRule {
+    id: i64,
+    name: String,
+    delta: i32,
+    category: String,
+}
+
+#[derive(Clone, Serialize)]
+struct PointLog {
+    id: i64,
+    student_id: i64,
+    student_name: String,
+    rule_name: String,
+    delta: i32,
+    note: String,
+    operator: String,
+    created_at: String,
+    undone: i32,
+}
+
+#[derive(Clone, Serialize)]
+struct Reward {
+    id: i64,
+    name: String,
+    cost: i32,
+    stock: i32,
+}
+
+#[derive(Deserialize)]
+struct AddPointsReq {
+    delta: i32,
+    rule_name: Option<String>,
+    note: Option<String>,
+    operator: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BatchReq {
+    student_ids: Vec<i64>,
+    delta: i32,
+    rule_name: Option<String>,
+    note: Option<String>,
+    operator: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RuleReq {
+    name: String,
+    delta: i32,
+    category: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RedeemReq {
+    student_id: i64,
+    reward_id: i64,
+}
+
+#[derive(Deserialize)]
+struct RewardReq {
+    name: String,
+    cost: i32,
+    stock: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct PetUpdateReq {
+    pet_type: Option<String>,
+    pet_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StudentReq {
+    name: String,
+    student_no: Option<String>,
+    group_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ImportReq {
+    /// 每行一个学生，支持 "姓名,学号,分组" 或 Tab 分隔
+    text: String,
+    /// true=清空后导入（覆盖），false=追加
+    replace: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ClassNameReq {
+    class_name: String,
+}
+
+#[derive(Deserialize)]
+struct AdminLoginReq {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct AdminPasswordReq {
+    old_password: String,
+    new_password: String,
+}
+
+#[derive(Serialize)]
+struct SettingsResp {
+    class_name: String,
+}
+
+/// 管理后台默认密码（首次启动写入 settings，之后以数据库中的为准）
+const DEFAULT_ADMIN_PASSWORD: &str = "1234";
+
+/// 从请求里取出管理员会话 token：只认 X-Admin-Token 头
+/// （不写 cookie / 不读 cookie，避免浏览器记住登录）
+fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    if let Some(v) = headers.get("x-admin-token").and_then(|v| v.to_str().ok()) {
+        return Some(v.to_string());
+    }
+    None
+}
+
+/// 校验会话是否有效
+fn is_authed(state: &AppState, headers: &HeaderMap) -> bool {
+    match token_from_headers(headers) {
+        Some(t) => state.admin_sessions.lock().unwrap().contains(&t),
+        None => false,
+    }
+}
+
+/// 生成一个随机会话 token（无需加密强度，局域网内防误入即可）
+fn new_session_token() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let pid = std::process::id() as u128;
+    format!("{:x}{:x}", nanos, pid)
+}
+
+/// 鉴权中间件：只拦截管理类写操作与日志/报表读取；学生扫码用的接口保持开放
+async fn admin_auth_middleware(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+
+    // 无需登录就能访问的路径
+    let public = path == "/api/admin/login"
+        || path == "/api/admin/status"
+        // 所有页面本身公开（页面内的写操作接口已单独鉴权；管理后台页面有登录遮罩）
+        || method == Method::GET && (path == "/"
+            || path == "/display" || path == "/admin" || path == "/report"
+            || path == "/qr" || path.starts_with("/qr/") || path == "/manual"
+            || path.starts_with("/edit/") || path.starts_with("/static/"))
+        || (method == Method::GET && matches!(
+            path.as_str(),
+            "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules"
+                | "/api/rewards" | "/api/report" | "/api/week_gain"
+        ))
+        || (method == Method::POST && matches!(
+            path.as_str(),
+            // 学生扫码后的兑换 / 换头像 / 改宠物（加分仅限老师后台，不开放给学生）
+            "/api/redeem"
+        ))
+        || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/pet")))
+        || method == Method::OPTIONS;
+
+    if public || is_authed(&state, &headers) {
+        next.run(req).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    range: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReportRow {
+    student_id: i64,
+    name: String,
+    student_no: String,
+    group_name: String,
+    total_delta: i32,
+    positive_count: i32,
+    negative_count: i32,
+    top_rule: String,
+    current_points: i32,
+    rank_title: String,
+}
+
+fn rank_title(points: i32) -> String {
+    let (title, icon) = match points {
+        p if p >= 200 => ("王者", "👑"),
+        p if p >= 150 => ("钻石", "💎"),
+        p if p >= 100 => ("铂金", "🏆"),
+        p if p >= 60 => ("黄金", "🥇"),
+        p if p >= 30 => ("白银", "🥈"),
+        p if p >= 10 => ("青铜", "🥉"),
+        _ => ("新星", "✨"),
+    };
+    format!("{} {}", icon, title)
+}
+
+fn init_db() -> Connection {
+    let conn = Connection::open("class_points.db").expect("open db");
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA foreign_keys=ON;
+
+         CREATE TABLE IF NOT EXISTS students (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL,
+             student_no TEXT NOT NULL,
+             group_name TEXT NOT NULL DEFAULT '未分组',
+             points INTEGER NOT NULL DEFAULT 0,
+             available_points INTEGER NOT NULL DEFAULT 0,
+             avatar_url TEXT NOT NULL DEFAULT '/static/avatars/default.png'
+         );
+
+         CREATE TABLE IF NOT EXISTS point_rules (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL,
+             delta INTEGER NOT NULL,
+             category TEXT NOT NULL DEFAULT '课堂'
+         );
+
+         CREATE TABLE IF NOT EXISTS point_logs (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             student_id INTEGER NOT NULL,
+             rule_name TEXT NOT NULL,
+             delta INTEGER NOT NULL,
+             note TEXT NOT NULL DEFAULT '',
+             operator TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+             undone INTEGER NOT NULL DEFAULT 0
+         );
+
+         CREATE TABLE IF NOT EXISTS rewards (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL,
+             cost INTEGER NOT NULL,
+             stock INTEGER NOT NULL DEFAULT -1
+         );
+
+         CREATE TABLE IF NOT EXISTS redemptions (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             student_id INTEGER NOT NULL,
+             reward_id INTEGER NOT NULL,
+             reward_name TEXT NOT NULL,
+             cost INTEGER NOT NULL,
+             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+             undone INTEGER NOT NULL DEFAULT 0
+         );
+
+         CREATE TABLE IF NOT EXISTS settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );",
+    )
+    .expect("schema");
+
+    let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_type TEXT NOT NULL DEFAULT 'cat'", []);
+    let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_name TEXT NOT NULL DEFAULT ''", []);
+    // 兼容旧数据库：操作人（学科）字段
+    let _ = conn.execute("ALTER TABLE point_logs ADD COLUMN operator TEXT NOT NULL DEFAULT ''", []);
+
+    let rule_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM point_rules", [], |r| r.get(0))
+        .unwrap_or(0);
+    if rule_count == 0 {
+        for (n, d, c) in [
+            ("举手发言", 1, "课堂"),
+            ("作业优秀", 2, "作业"),
+            ("助人为乐", 2, "品德"),
+            ("小组合作", 2, "团队"),
+            ("迟到", -1, "纪律"),
+            ("未交作业", -2, "作业"),
+        ] {
+            conn.execute(
+                "INSERT INTO point_rules (name, delta, category) VALUES (?1,?2,?3)",
+                params![n, d, c],
+            )
+            .unwrap();
+        }
+    }
+
+    // 默认班级名（用户可在管理后台改）
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('class_name', '班级积分')",
+        [],
+    );
+    // 管理后台默认密码（仅首次写入，之后以数据库为准，用户可在后台修改）
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('admin_password', ?1)",
+        params![DEFAULT_ADMIN_PASSWORD],
+    );
+
+    // 仅首次初始化（无 seeded 标记）时写入示例名单；
+    // 用户清空/导入自己的名单后，不会再冒出示例数据。
+    let seeded: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key='seeded'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if seeded == 0 {
+        let stu_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM students", [], |r| r.get(0))
+            .unwrap_or(0);
+        if stu_count == 0 {
+            for (n, no, g, p, ap, a, pt) in [
+                ("张三", "2024001", "第一组", 10, 10, "/static/avatars/1.png", "cat"),
+                ("李四", "2024002", "第一组", 25, 25, "/static/avatars/2.png", "dog"),
+                ("王五", "2024003", "第二组", 8, 8, "/static/avatars/3.png", "dino"),
+                ("赵六", "2024004", "第二组", 42, 32, "/static/avatars/4.png", "unicorn"),
+                ("钱七", "2024005", "第三组", 15, 15, "/static/avatars/5.png", "penguin"),
+                ("孙八", "2024006", "第三组", 30, 30, "/static/avatars/6.png", "panda"),
+            ] {
+                conn.execute(
+                    "INSERT INTO students (name, student_no, group_name, points, available_points, avatar_url, pet_type)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    params![n, no, g, p, ap, a, pt],
+                )
+                .unwrap();
+            }
+        }
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('seeded', '1')",
+            [],
+        );
+    }
+
+    let rw_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM rewards", [], |r| r.get(0))
+        .unwrap_or(0);
+    if rw_count == 0 {
+        for (n, c, s) in [
+            ("优先选座卡", 10, -1),
+            ("免作业卡", 20, 5),
+            ("自选同桌一周", 30, 3),
+            ("班级电影票", 15, 10),
+            ("午餐免排队", 5, -1),
+        ] {
+            conn.execute(
+                "INSERT INTO rewards (name, cost, stock) VALUES (?1,?2,?3)",
+                params![n, c, s],
+            )
+            .unwrap();
+        }
+    }
+    conn
+}
+
+fn query_students(conn: &Connection) -> Vec<Student> {
+    let mut stmt = conn
+        .prepare("SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students ORDER BY id")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            let points: i32 = r.get(4)?;
+            let pet_type: String = r.get(7)?;
+            let pet_name: String = r.get(8)?;
+            Ok(Student {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                student_no: r.get(2)?,
+                group_name: r.get(3)?,
+                points,
+                available_points: r.get(5)?,
+                avatar_url: r.get(6)?,
+                rank_title: rank_title(points),
+                pet: pet_info(points, &pet_type, &pet_name),
+            })
+        })
+        .unwrap();
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+async fn display_page() -> Html<&'static str> {
+    Html(include_str!("display.html"))
+}
+
+async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<String> {
+    let conn = state.db.lock().unwrap();
+    let s: Option<Student> = conn
+        .query_row(
+            "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
+            params![id],
+            |r| {
+                let points: i32 = r.get(4)?;
+                let pet_type: String = r.get(7)?;
+                let pet_name: String = r.get(8)?;
+                Ok(Student {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    student_no: r.get(2)?,
+                    group_name: r.get(3)?,
+                    points,
+                    available_points: r.get(5)?,
+                    avatar_url: r.get(6)?,
+                    rank_title: rank_title(points),
+                    pet: pet_info(points, &pet_type, &pet_name),
+                })
+            },
+        )
+        .ok();
+    match s {
+        Some(s) => Html(include_str!("edit.html")
+            .replace("{{ID}}", &s.id.to_string())
+            .replace("{{NAME}}", &s.name)
+            .replace("{{NO}}", &s.student_no)
+            .replace("{{GROUP}}", &s.group_name)
+            .replace("{{POINTS}}", &s.points.to_string())
+            .replace("{{AVAILABLE}}", &s.available_points.to_string())
+            .replace("{{AVATAR}}", &s.avatar_url)
+            .replace("{{RANK}}", &s.rank_title)
+            .replace("{{PET_SVG}}", &s.pet.svg)
+            .replace("{{PET_LEVEL}}", &s.pet.level.to_string())
+            .replace("{{PET_NAME}}", if s.pet.pet_name.is_empty() { "我的宠物" } else { &s.pet.pet_name })
+            .replace("{{PET_NAME_RAW}}", &s.pet.pet_name)
+            .replace("{{PET_TYPE}}", &s.pet.pet_type)),
+        None => Html("<h2>学生不存在</h2>".to_string()),
+    }
+}
+
+async fn admin_page() -> Html<&'static str> {
+    Html(include_str!("admin.html"))
+}
+
+async fn manual_page() -> Html<&'static str> {
+    Html(include_str!("manual_page.html"))
+}
+
+/// 管理后台登录：密码正确则发会话 token（仅返回给前端内存，不写 cookie）
+async fn api_admin_login(
+    State(_state): State<AppState>,
+    Json(req): Json<AdminLoginReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = _state.db.lock().unwrap();
+    let expected = get_setting(&conn, "admin_password", DEFAULT_ADMIN_PASSWORD);
+    drop(conn);
+    if req.password != expected {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let token = new_session_token();
+    _state.admin_sessions.lock().unwrap().insert(token.clone());
+    Ok(Json(serde_json::json!({ "ok": true, "token": token })))
+}
+
+/// 查询当前是否已登录（前端刷新页面时用）
+async fn api_admin_status(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "logged_in": is_authed(&state, &headers) }))
+}
+
+/// 修改管理密码
+async fn api_admin_change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AdminPasswordReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !is_authed(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let new_pwd = req.new_password.trim().to_string();
+    if new_pwd.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    let old = get_setting(&conn, "admin_password", DEFAULT_ADMIN_PASSWORD);
+    if req.old_password != old {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('admin_password',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![new_pwd],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn report_page() -> Html<&'static str> {
+    Html(include_str!("report.html"))
+}
+
+async fn qr_page() -> Html<&'static str> {
+    Html(include_str!("qr.html"))
+}
+
+async fn qr_png(Path(id): Path<i64>, State(state): State<AppState>) -> Response {
+    let url = format!("{}/edit/{}", state.base_url, id);
+    let code = match QrCode::new(url.as_bytes()) {
+        Ok(c) => c,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let img = code.render::<image::Luma<u8>>().min_dimensions(300, 300).build();
+    let mut buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buf);
+    if image::DynamicImage::ImageLuma8(img)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    ([(axum::http::header::CONTENT_TYPE, "image/png")], buf).into_response()
+}
+
+async fn api_students(State(state): State<AppState>) -> Json<Vec<Student>> {
+    let conn = state.db.lock().unwrap();
+    Json(query_students(&conn))
+}
+
+// ---------- 班级名设置 ----------
+fn get_setting(conn: &Connection, key: &str, default: &str) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key=?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .unwrap_or_else(|_| default.to_string())
+}
+
+async fn api_get_settings(State(state): State<AppState>) -> Json<SettingsResp> {
+    let conn = state.db.lock().unwrap();
+    Json(SettingsResp {
+        class_name: get_setting(&conn, "class_name", "班级积分"),
+    })
+}
+
+async fn api_set_class_name(
+    State(state): State<AppState>,
+    Json(req): Json<ClassNameReq>,
+) -> Result<Json<SettingsResp>, StatusCode> {
+    let name = req.class_name.trim().to_string();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('class_name',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![name],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(SettingsResp { class_name: name }))
+}
+
+// ---------- 学生增删改 ----------
+async fn api_add_student(
+    State(state): State<AppState>,
+    Json(req): Json<StudentReq>,
+) -> Result<Json<Vec<Student>>, StatusCode> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type)
+         VALUES (?1,?2,?3,'/static/avatars/default.png','cat')",
+        params![
+            name,
+            req.student_no.unwrap_or_default().trim(),
+            req.group_name.unwrap_or_else(|| "未分组".into()).trim()
+        ],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(query_students(&conn)))
+}
+
+async fn api_update_student(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<StudentReq>,
+) -> Result<Json<Vec<Student>>, StatusCode> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "UPDATE students SET name=?1, student_no=?2, group_name=?3 WHERE id=?4",
+        params![
+            name,
+            req.student_no.unwrap_or_default().trim(),
+            req.group_name.unwrap_or_else(|| "未分组".into()).trim(),
+            id
+        ],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(query_students(&conn)))
+}
+
+async fn api_delete_student(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Student>>, StatusCode> {
+    let mut conn = state.db.lock().unwrap();
+    // 用事务保证关联记录一起清理
+    let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.execute("DELETE FROM point_logs WHERE student_id=?1", params![id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.execute("DELETE FROM redemptions WHERE student_id=?1", params![id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.execute("DELETE FROM students WHERE id=?1", params![id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(query_students(&conn)))
+}
+
+/// 粘贴批量导入：支持 CSV（逗号）或 TSV（Excel 复制的 Tab），每行"姓名,学号,分组"。
+/// 学号/分组可省略（"姓名" 或 "姓名,学号"）。表头行自动跳过。
+async fn api_import_students(
+    State(state): State<AppState>,
+    Json(req): Json<ImportReq>,
+) -> Result<Json<Vec<Student>>, StatusCode> {
+    // 先把所有行解析出来
+    let mut parsed: Vec<(String, String, String)> = Vec::new();
+    for raw in req.text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // 同时支持 Tab 和英文/中文逗号分隔
+        let parts: Vec<&str> = line
+            .split(|c| c == '\t' || c == ',' || c == '，')
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let name = parts[0];
+        // 跳过表头
+        if name == "姓名" || name.eq_ignore_ascii_case("name") {
+            continue;
+        }
+        let no = parts.get(1).copied().unwrap_or("");
+        let group = parts.get(2).copied().unwrap_or("未分组");
+        parsed.push((
+            name.to_string(),
+            no.to_string(),
+            if group.is_empty() { "未分组".to_string() } else { group.to_string() },
+        ));
+    }
+
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if req.replace.unwrap_or(false) {
+        // 覆盖模式：清空名单及其关联记录
+        tx.execute("DELETE FROM point_logs", [])
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tx.execute("DELETE FROM redemptions", [])
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tx.execute("DELETE FROM students", [])
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    for (name, no, group) in &parsed {
+        tx.execute(
+            "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type)
+             VALUES (?1,?2,?3,'/static/avatars/default.png','cat')",
+            params![name, no, group],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(query_students(&conn)))
+}
+
+async fn api_add_points(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<AddPointsReq>,
+) -> Result<Json<Student>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let rule_name = req.rule_name.unwrap_or_else(|| "手动调整".to_string());
+    let note = req.note.unwrap_or_default();
+    let operator = req.operator.unwrap_or_default();
+    conn.execute(
+        "INSERT INTO point_logs (student_id, rule_name, delta, note, operator) VALUES (?1,?2,?3,?4,?5)",
+        params![id, rule_name, req.delta, note, operator],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    conn.execute(
+        "UPDATE students SET points = points + ?1, available_points = available_points + ?1 WHERE id = ?2",
+        params![req.delta, id],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let s = conn
+        .query_row(
+            "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
+            params![id],
+            |r| {
+                let points: i32 = r.get(4)?;
+                let pet_type: String = r.get(7)?;
+                let pet_name: String = r.get(8)?;
+                Ok(Student {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    student_no: r.get(2)?,
+                    group_name: r.get(3)?,
+                    points,
+                    available_points: r.get(5)?,
+                    avatar_url: r.get(6)?,
+                    rank_title: rank_title(points),
+                    pet: pet_info(points, &pet_type, &pet_name),
+                })
+            },
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(s))
+}
+
+async fn api_batch_add(
+    State(state): State<AppState>,
+    Json(req): Json<BatchReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let rule_name = req.rule_name.unwrap_or_else(|| "批量调整".to_string());
+    let note = req.note.unwrap_or_default();
+    let operator = req.operator.unwrap_or_default();
+    for id in &req.student_ids {
+        conn.execute(
+            "INSERT INTO point_logs (student_id, rule_name, delta, note, operator) VALUES (?1,?2,?3,?4,?5)",
+            params![id, rule_name, req.delta, note, operator],
+        )
+        .ok();
+        conn.execute(
+            "UPDATE students SET points = points + ?1, available_points = available_points + ?1 WHERE id = ?2",
+            params![req.delta, id],
+        )
+        .ok();
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "count": req.student_ids.len() })))
+}
+
+async fn api_rules(State(state): State<AppState>) -> Json<Vec<PointRule>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id,name,delta,category FROM point_rules ORDER BY id")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(PointRule {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                delta: r.get(2)?,
+                category: r.get(3)?,
+            })
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+async fn api_add_rule(
+    State(state): State<AppState>,
+    Json(req): Json<RuleReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO point_rules (name, delta, category) VALUES (?1,?2,?3)",
+        params![req.name, req.delta, req.category.unwrap_or_else(|| "课堂".into())],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_delete_rule(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    conn.execute("DELETE FROM point_rules WHERE id=?1", params![id]).ok();
+    StatusCode::OK
+}
+
+async fn api_logs(
+    Query(q): Query<HashMap<String, String>>,
+    State(state): State<AppState>,
+) -> Json<Vec<PointLog>> {
+    let conn = state.db.lock().unwrap();
+    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(100);
+    let mut stmt = conn
+        .prepare(
+            "SELECT l.id,l.student_id,s.name,l.rule_name,l.delta,l.note,l.operator,l.created_at,l.undone
+             FROM point_logs l LEFT JOIN students s ON l.student_id=s.id
+             ORDER BY l.id DESC LIMIT ?1",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map(params![limit], |r| {
+            Ok(PointLog {
+                id: r.get(0)?,
+                student_id: r.get(1)?,
+                student_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                rule_name: r.get(3)?,
+                delta: r.get(4)?,
+                note: r.get(5)?,
+                operator: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                created_at: r.get(7)?,
+                undone: r.get(8)?,
+            })
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// 大屏「本周进步」用：只返回近 7 天每名学生的积分变化汇总，不暴露明细
+async fn api_week_gain(State(state): State<AppState>) -> Json<HashMap<i64, i32>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT student_id, COALESCE(SUM(delta),0)
+             FROM point_logs
+             WHERE undone=0 AND created_at >= datetime('now','-7 days','localtime')
+             GROUP BY student_id",
+        )
+        .unwrap();
+    let map = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
+        .unwrap()
+        .flatten()
+        .collect();
+    Json(map)
+}
+
+async fn api_undo_log(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    let row: Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT student_id, delta, undone FROM point_logs WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    if let Some((sid, delta, undone)) = row {
+        if undone == 0 {
+            conn.execute("UPDATE point_logs SET undone=1 WHERE id=?1", params![id]).ok();
+            conn.execute(
+                "UPDATE students SET points = points - ?1, available_points = available_points - ?1 WHERE id = ?2",
+                params![delta, sid],
+            )
+            .ok();
+        }
+    }
+    StatusCode::OK
+}
+
+async fn api_rewards(State(state): State<AppState>) -> Json<Vec<Reward>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn.prepare("SELECT id,name,cost,stock FROM rewards ORDER BY id").unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Reward {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                cost: r.get(2)?,
+                stock: r.get(3)?,
+            })
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+async fn api_add_reward(
+    State(state): State<AppState>,
+    Json(req): Json<RewardReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO rewards (name, cost, stock) VALUES (?1,?2,?3)",
+        params![req.name, req.cost, req.stock.unwrap_or(-1)],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_redeem(
+    State(state): State<AppState>,
+    Json(req): Json<RedeemReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let conn = state.db.lock().unwrap();
+    let rw: Option<(String, i32, i32)> = conn
+        .query_row("SELECT name,cost,stock FROM rewards WHERE id=?1", params![req.reward_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok();
+    let (name, cost, stock) = match rw {
+        Some(v) => v,
+        None => return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"奖品不存在"})))),
+    };
+    if stock == 0 {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"库存不足"}))));
+    }
+    let available: i32 = conn
+        .query_row("SELECT available_points FROM students WHERE id=?1", params![req.student_id], |r| r.get(0))
+        .unwrap_or(0);
+    if available < cost {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"可用积分不足"}))));
+    }
+    conn.execute(
+        "INSERT INTO redemptions (student_id, reward_id, reward_name, cost) VALUES (?1,?2,?3,?4)",
+        params![req.student_id, req.reward_id, name, cost],
+    )
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"写记录失败"}))))?;
+    conn.execute(
+        "UPDATE students SET available_points = available_points - ?1 WHERE id=?2",
+        params![cost, req.student_id],
+    )
+    .ok();
+    if stock > 0 {
+        conn.execute("UPDATE rewards SET stock = stock - 1 WHERE id=?1", params![req.reward_id]).ok();
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn api_redemptions(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.reward_name, r.cost, r.created_at, r.undone, s.name
+             FROM redemptions r LEFT JOIN students s ON r.student_id=s.id
+             ORDER BY r.id DESC LIMIT 200",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "reward_name": r.get::<_, String>(1)?,
+                "cost": r.get::<_, i32>(2)?,
+                "created_at": r.get::<_, String>(3)?,
+                "undone": r.get::<_, i32>(4)?,
+                "student_name": r.get::<_, Option<String>>(5)?.unwrap_or_default()
+            }))
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+async fn api_undo_redemption(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    let row: Option<(i64, i64, i32, i32)> = conn
+        .query_row(
+            "SELECT student_id, reward_id, cost, undone FROM redemptions WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok();
+    if let Some((sid, rid, cost, undone)) = row {
+        if undone == 0 {
+            conn.execute("UPDATE redemptions SET undone=1 WHERE id=?1", params![id]).ok();
+            conn.execute(
+                "UPDATE students SET available_points = available_points + ?1 WHERE id=?2",
+                params![cost, sid],
+            )
+            .ok();
+            conn.execute(
+                "UPDATE rewards SET stock = stock + 1 WHERE id=?1 AND stock >= 0",
+                params![rid],
+            )
+            .ok();
+        }
+    }
+    StatusCode::OK
+}
+
+async fn api_report(
+    Query(q): Query<ReportQuery>,
+    State(state): State<AppState>,
+) -> Json<Vec<ReportRow>> {
+    let conn = state.db.lock().unwrap();
+    let where_time = match q.range.as_deref() {
+        Some("week") => "AND l.created_at >= datetime('now','-7 days','localtime')",
+        Some("month") => "AND l.created_at >= datetime('now','-30 days','localtime')",
+        _ => "",
+    };
+    let sql = format!(
+        "SELECT s.id, s.name, s.student_no, s.group_name, s.points,
+                COALESCE(SUM(CASE WHEN l.undone=0 THEN l.delta ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN l.undone=0 AND l.delta>0 THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN l.undone=0 AND l.delta<0 THEN 1 ELSE 0 END),0)
+         FROM students s
+         LEFT JOIN point_logs l ON l.student_id=s.id {where_time}
+         GROUP BY s.id
+         ORDER BY 6 DESC"
+    );
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let mut rows: Vec<ReportRow> = stmt
+        .query_map([], |r| {
+            let points: i32 = r.get(4)?;
+            Ok(ReportRow {
+                student_id: r.get(0)?,
+                name: r.get(1)?,
+                student_no: r.get(2)?,
+                group_name: r.get(3)?,
+                current_points: points,
+                total_delta: r.get(5)?,
+                positive_count: r.get(6)?,
+                negative_count: r.get(7)?,
+                top_rule: String::new(),
+                rank_title: rank_title(points),
+            })
+        })
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .collect();
+
+    let sql2 = format!(
+        "SELECT student_id, rule_name, COUNT(*) c
+         FROM point_logs l
+         WHERE undone=0 AND delta>0 {where_time}
+         GROUP BY student_id, rule_name
+         ORDER BY student_id, c DESC"
+    );
+    let mut stmt2 = conn.prepare(&sql2).unwrap();
+    let mut top_map: HashMap<i64, String> = HashMap::new();
+    for item in stmt2
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .flatten()
+    {
+        top_map.entry(item.0).or_insert(item.1);
+    }
+    for row in &mut rows {
+        row.top_rule = top_map.get(&row.student_id).cloned().unwrap_or_else(|| "—".into());
+    }
+    Json(rows)
+}
+
+async fn api_update_pet(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<PetUpdateReq>,
+) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    if let Some(t) = req.pet_type {
+        conn.execute("UPDATE students SET pet_type=?1 WHERE id=?2", params![t, id]).ok();
+    }
+    if let Some(n) = req.pet_name {
+        conn.execute("UPDATE students SET pet_name=?1 WHERE id=?2", params![n, id]).ok();
+    }
+    StatusCode::OK
+}
+
+async fn api_pet_options() -> Json<serde_json::Value> {
+    let types = [
+        ("cat", "猫咪"), ("dog", "小狗"), ("dino", "恐龙"),
+        ("unicorn", "独角兽"), ("penguin", "企鹅"), ("panda", "熊猫"),
+    ];
+    let mut list = Vec::new();
+    for (k, name) in types {
+        list.push(serde_json::json!({
+            "type": k,
+            "name": name,
+            "preview": pet_svg(k, 1),
+            "adult": pet_svg(k, 3),
+        }));
+    }
+    Json(serde_json::json!({ "pets": list }))
+}
+
+async fn api_upload_avatar(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        if field.name() == Some("file") {
+            let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            let filename = format!("avatar_{}.png", id);
+            std::fs::create_dir_all("static/uploads").ok();
+            let path = PathBuf::from("static/uploads").join(&filename);
+            std::fs::write(&path, &data).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let url = format!("/static/uploads/{}", filename);
+            let conn = state.db.lock().unwrap();
+            conn.execute("UPDATE students SET avatar_url=?1 WHERE id=?2", params![url, id]).ok();
+            return Ok(Json(serde_json::json!({ "avatar_url": url })));
+        }
+    }
+    Err(StatusCode::BAD_REQUEST)
+}
+
+fn pet_svg(pet_type: &str, stage: i32) -> String {
+    let body = match (pet_type, stage) {
+        ("cat", 0) => CAT_EGG, ("cat", 1) => CAT_BABY, ("cat", 2) => CAT_TEEN, ("cat", _) => CAT_ADULT,
+        ("dog", 0) => DOG_EGG, ("dog", 1) => DOG_BABY, ("dog", 2) => DOG_TEEN, ("dog", _) => DOG_ADULT,
+        ("dino", 0) => DINO_EGG, ("dino", 1) => DINO_BABY, ("dino", 2) => DINO_TEEN, ("dino", _) => DINO_ADULT,
+        ("unicorn", 0) => UNI_EGG, ("unicorn", 1) => UNI_BABY, ("unicorn", 2) => UNI_TEEN, ("unicorn", _) => UNI_ADULT,
+        ("penguin", 0) => PENGUIN_EGG, ("penguin", 1) => PENGUIN_BABY, ("penguin", 2) => PENGUIN_TEEN, ("penguin", _) => PENGUIN_ADULT,
+        ("panda", 0) => PANDA_EGG, ("panda", 1) => PANDA_BABY, ("panda", 2) => PANDA_TEEN, ("panda", _) => PANDA_ADULT,
+        _ => CAT_EGG,
+    };
+    format!(r##"<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" class="pet-svg">{}</svg>"##, body)
+}
+
+fn pet_info(points: i32, pet_type: &str, pet_name: &str) -> PetInfo {
+    let thresholds = [0, 10, 30, 60, 100, 150, 200, 300];
+    let mut level = 1;
+    for (i, &t) in thresholds.iter().enumerate() {
+        if points >= t { level = (i + 1) as i32; }
+    }
+    let stage = match level {
+        1 => 0,
+        2..=3 => 1,
+        4..=5 => 2,
+        _ => 3,
+    };
+    let next_threshold = thresholds.get(level as usize).copied().unwrap_or(300);
+    let cur_base = thresholds.get((level - 1) as usize).copied().unwrap_or(0);
+    let progress = if next_threshold > cur_base {
+        ((points - cur_base) as f32 / (next_threshold - cur_base) as f32).clamp(0.0, 1.0)
+    } else { 1.0 };
+
+    PetInfo {
+        pet_type: pet_type.to_string(),
+        pet_name: pet_name.to_string(),
+        stage,
+        level,
+        svg: pet_svg(pet_type, stage),
+        next_threshold,
+        progress,
+    }
+}
+
+const EGG: &str = r##"
+<ellipse cx="60" cy="70" rx="34" ry="42" fill="#fff3d6" stroke="#e0b97a" stroke-width="3"/>
+<circle cx="48" cy="62" r="6" fill="#ffd36b" opacity=".8"/>
+<circle cx="72" cy="78" r="8" fill="#ffd36b" opacity=".6"/>
+<path d="M60 30 L60 22" stroke="#e0b97a" stroke-width="3" stroke-linecap="round"/>
+<circle cx="60" cy="20" r="4" fill="#ffd36b"/>
+"##;
+const CAT_EGG: &str = EGG;
+const CAT_BABY: &str = r##"
+<ellipse cx="60" cy="78" rx="26" ry="22" fill="#f7c59f"/>
+<circle cx="60" cy="48" r="24" fill="#f7c59f"/>
+<path d="M38 34 L44 16 L54 30 Z" fill="#f7c59f"/>
+<path d="M82 34 L76 16 L66 30 Z" fill="#f7c59f"/>
+<circle cx="50" cy="48" r="4" fill="#3b2f2f"/>
+<circle cx="70" cy="48" r="4" fill="#3b2f2f"/>
+<path d="M56 58 Q60 63 64 58" stroke="#3b2f2f" stroke-width="2" fill="none"/>
+<path d="M60 62 Q54 68 48 64" stroke="#3b2f2f" stroke-width="1.5" fill="none"/>
+<path d="M60 62 Q66 68 72 64" stroke="#3b2f2f" stroke-width="1.5" fill="none"/>
+"##;
+const CAT_TEEN: &str = r##"
+<ellipse cx="60" cy="80" rx="28" ry="24" fill="#f2b880"/>
+<circle cx="60" cy="46" r="25" fill="#f2b880"/>
+<path d="M36 32 L43 12 L54 28 Z" fill="#f2b880"/>
+<path d="M84 32 L77 12 L66 28 Z" fill="#f2b880"/>
+<circle cx="50" cy="46" r="4.5" fill="#2c2c2c"/>
+<circle cx="70" cy="46" r="4.5" fill="#2c2c2c"/>
+<path d="M56 57 Q60 62 64 57" stroke="#2c2c2c" stroke-width="2" fill="none"/>
+<path d="M60 61 Q52 68 46 63" stroke="#2c2c2c" stroke-width="1.5" fill="none"/>
+<path d="M60 61 Q68 68 74 63" stroke="#2c2c2c" stroke-width="1.5" fill="none"/>
+<path d="M32 78 Q22 84 28 92" stroke="#f2b880" stroke-width="6" stroke-linecap="round" fill="none"/>
+"##;
+const CAT_ADULT: &str = r##"
+<ellipse cx="60" cy="82" rx="30" ry="26" fill="#e8a862"/>
+<circle cx="60" cy="44" r="26" fill="#e8a862"/>
+<path d="M34 30 L42 8 L54 26 Z" fill="#e8a862"/>
+<path d="M86 30 L78 8 L66 26 Z" fill="#e8a862"/>
+<path d="M34 30 L42 8 L48 26 Z" fill="#ffd6b0"/>
+<path d="M86 30 L78 8 L72 26 Z" fill="#ffd6b0"/>
+<circle cx="50" cy="44" r="5" fill="#1f1f1f"/>
+<circle cx="70" cy="44" r="5" fill="#1f1f1f"/>
+<circle cx="51.5" cy="42.5" r="1.5" fill="#fff"/>
+<circle cx="71.5" cy="42.5" r="1.5" fill="#fff"/>
+<path d="M55 56 Q60 62 65 56" stroke="#1f1f1f" stroke-width="2" fill="none"/>
+<path d="M60 61 Q50 70 42 64" stroke="#1f1f1f" stroke-width="1.6" fill="none"/>
+<path d="M60 61 Q70 70 78 64" stroke="#1f1f1f" stroke-width="1.6" fill="none"/>
+<path d="M26 80 Q14 88 22 98" stroke="#e8a862" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M94 80 Q106 88 98 98" stroke="#e8a862" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M52 22 Q60 14 68 22" stroke="#ffd700" stroke-width="3" fill="none"/>
+"##;
+
+const DOG_EGG: &str = EGG;
+const DOG_BABY: &str = r##"
+<ellipse cx="60" cy="80" rx="26" ry="22" fill="#d9b38c"/>
+<circle cx="60" cy="48" r="24" fill="#e6c39f"/>
+<ellipse cx="38" cy="48" rx="10" ry="18" fill="#b8875a" transform="rotate(-15 38 48)"/>
+<ellipse cx="82" cy="48" rx="10" ry="18" fill="#b8875a" transform="rotate(15 82 48)"/>
+<circle cx="50" cy="48" r="4" fill="#2b1e16"/>
+<circle cx="70" cy="48" r="4" fill="#2b1e16"/>
+<ellipse cx="60" cy="58" rx="7" ry="5" fill="#2b1e16"/>
+<path d="M60 63 Q60 68 56 68" stroke="#2b1e16" stroke-width="1.5" fill="none"/>
+"##;
+const DOG_TEEN: &str = r##"
+<ellipse cx="60" cy="82" rx="28" ry="24" fill="#c99b6c"/>
+<circle cx="60" cy="46" r="25" fill="#dcb283"/>
+<ellipse cx="36" cy="46" rx="10" ry="20" fill="#a57142" transform="rotate(-16 36 46)"/>
+<ellipse cx="84" cy="46" rx="10" ry="20" fill="#a57142" transform="rotate(16 84 46)"/>
+<circle cx="50" cy="46" r="4.5" fill="#241810"/>
+<circle cx="70" cy="46" r="4.5" fill="#241810"/>
+<ellipse cx="60" cy="57" rx="8" ry="6" fill="#241810"/>
+<path d="M60 63 Q60 69 55 69" stroke="#241810" stroke-width="1.8" fill="none"/>
+<path d="M60 63 Q60 69 65 69" stroke="#241810" stroke-width="1.8" fill="none"/>
+"##;
+const DOG_ADULT: &str = r##"
+<ellipse cx="60" cy="84" rx="30" ry="26" fill="#b88450"/>
+<circle cx="60" cy="44" r="26" fill="#cfa06c"/>
+<ellipse cx="34" cy="44" rx="11" ry="22" fill="#8f5e30" transform="rotate(-16 34 44)"/>
+<ellipse cx="86" cy="44" rx="11" ry="22" fill="#8f5e30" transform="rotate(16 86 44)"/>
+<circle cx="49" cy="44" r="5" fill="#1b120c"/>
+<circle cx="71" cy="44" r="5" fill="#1b120c"/>
+<circle cx="50.5" cy="42.5" r="1.5" fill="#fff"/>
+<circle cx="72.5" cy="42.5" r="1.5" fill="#fff"/>
+<ellipse cx="60" cy="57" rx="9" ry="7" fill="#1b120c"/>
+<path d="M60 64 Q60 71 54 71" stroke="#1b120c" stroke-width="2" fill="none"/>
+<path d="M60 64 Q60 71 66 71" stroke="#1b120c" stroke-width="2" fill="none"/>
+<path d="M30 84 Q16 90 20 100" stroke="#b88450" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M90 84 Q104 90 100 100" stroke="#b88450" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M48 20 Q60 10 72 20" stroke="#ffd700" stroke-width="3" fill="none"/>
+"##;
+
+const DINO_EGG: &str = r##"
+<ellipse cx="60" cy="70" rx="32" ry="40" fill="#d9f2e6" stroke="#6fbf9a" stroke-width="3"/>
+<circle cx="50" cy="60" r="5" fill="#8ed8b6" opacity=".8"/>
+<circle cx="70" cy="78" r="7" fill="#8ed8b6" opacity=".7"/>
+<path d="M60 30 L60 22" stroke="#6fbf9a" stroke-width="3" stroke-linecap="round"/>
+"##;
+const DINO_BABY: &str = r##"
+<ellipse cx="60" cy="82" rx="28" ry="22" fill="#7ed6a8"/>
+<circle cx="60" cy="48" r="23" fill="#8fe0b5"/>
+<path d="M60 25 L60 14 L66 22" fill="#4caf7d"/>
+<circle cx="50" cy="48" r="4" fill="#1f3b2b"/>
+<circle cx="70" cy="48" r="4" fill="#1f3b2b"/>
+<path d="M54 58 Q60 63 66 58" stroke="#1f3b2b" stroke-width="2" fill="none"/>
+<path d="M38 80 Q26 76 32 68" stroke="#7ed6a8" stroke-width="6" stroke-linecap="round" fill="none"/>
+"##;
+const DINO_TEEN: &str = r##"
+<ellipse cx="60" cy="84" rx="30" ry="24" fill="#5fc690"/>
+<circle cx="60" cy="46" r="25" fill="#72d6a0"/>
+<path d="M60 21 L60 8 L68 18" fill="#3a9f6d"/>
+<path d="M40 36 L46 28 L52 38" fill="#3a9f6d"/>
+<path d="M80 36 L74 28 L68 38" fill="#3a9f6d"/>
+<circle cx="50" cy="46" r="4.5" fill="#173022"/>
+<circle cx="70" cy="46" r="4.5" fill="#173022"/>
+<path d="M54 58 Q60 64 66 58" stroke="#173022" stroke-width="2.2" fill="none"/>
+<path d="M32 84 Q18 80 24 70" stroke="#5fc690" stroke-width="7" stroke-linecap="round" fill="none"/>
+<path d="M88 84 Q102 80 96 70" stroke="#5fc690" stroke-width="7" stroke-linecap="round" fill="none"/>
+"##;
+const DINO_ADULT: &str = r##"
+<ellipse cx="60" cy="86" rx="32" ry="26" fill="#44b27c"/>
+<circle cx="60" cy="44" r="26" fill="#58c48d"/>
+<path d="M60 18 L60 4 L69 15" fill="#2f8c5d"/>
+<path d="M38 34 L45 24 L52 36" fill="#2f8c5d"/>
+<path d="M82 34 L75 24 L68 36" fill="#2f8c5d"/>
+<circle cx="49" cy="44" r="5" fill="#10271b"/>
+<circle cx="71" cy="44" r="5" fill="#10271b"/>
+<circle cx="50.5" cy="42.5" r="1.5" fill="#fff"/>
+<circle cx="72.5" cy="42.5" r="1.5" fill="#fff"/>
+<path d="M53 58 Q60 65 67 58" stroke="#10271b" stroke-width="2.4" fill="none"/>
+<path d="M28 86 Q12 82 18 70" stroke="#44b27c" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M92 86 Q108 82 102 70" stroke="#44b27c" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M46 20 Q60 8 74 20" stroke="#ffd700" stroke-width="3" fill="none"/>
+"##;
+
+const UNI_EGG: &str = r##"
+<ellipse cx="60" cy="70" rx="32" ry="40" fill="#f3e8ff" stroke="#b58be0" stroke-width="3"/>
+<circle cx="50" cy="60" r="5" fill="#d7b8ff" opacity=".8"/>
+<circle cx="70" cy="78" r="7" fill="#d7b8ff" opacity=".7"/>
+<path d="M60 30 L60 20" stroke="#b58be0" stroke-width="3" stroke-linecap="round"/>
+<circle cx="60" cy="18" r="4" fill="#ffd700"/>
+"##;
+const UNI_BABY: &str = r##"
+<ellipse cx="60" cy="82" rx="26" ry="22" fill="#f6e7ff"/>
+<circle cx="60" cy="48" r="23" fill="#fbf2ff"/>
+<path d="M60 24 L60 12 L66 22" fill="#ffd700"/>
+<circle cx="50" cy="48" r="4" fill="#5a3e7a"/>
+<circle cx="70" cy="48" r="4" fill="#5a3e7a"/>
+<path d="M55 58 Q60 63 65 58" stroke="#5a3e7a" stroke-width="2" fill="none"/>
+<path d="M40 36 L46 28 L52 38" fill="#d9b8ff"/>
+"##;
+const UNI_TEEN: &str = r##"
+<ellipse cx="60" cy="84" rx="28" ry="24" fill="#efe0ff"/>
+<circle cx="60" cy="46" r="25" fill="#f8eeff"/>
+<path d="M60 20 L60 6 L67 18" fill="#ffd700"/>
+<path d="M38 34 L45 24 L52 36" fill="#c9a0f5"/>
+<path d="M82 34 L75 24 L68 36" fill="#c9a0f5"/>
+<circle cx="50" cy="46" r="4.5" fill="#4a3068"/>
+<circle cx="70" cy="46" r="4.5" fill="#4a3068"/>
+<path d="M54 58 Q60 64 66 58" stroke="#4a3068" stroke-width="2.2" fill="none"/>
+"##;
+const UNI_ADULT: &str = r##"
+<ellipse cx="60" cy="86" rx="30" ry="26" fill="#e6d0ff"/>
+<circle cx="60" cy="44" r="26" fill="#f2e4ff"/>
+<path d="M60 17 L60 2 L68 15" fill="#ffd700"/>
+<path d="M36 32 L44 22 L52 34" fill="#b58be0"/>
+<path d="M84 32 L76 22 L68 34" fill="#b58be0"/>
+<circle cx="49" cy="44" r="5" fill="#3b2456"/>
+<circle cx="71" cy="44" r="5" fill="#3b2456"/>
+<circle cx="50.5" cy="42.5" r="1.5" fill="#fff"/>
+<circle cx="72.5" cy="42.5" r="1.5" fill="#fff"/>
+<path d="M53 58 Q60 65 67 58" stroke="#3b2456" stroke-width="2.4" fill="none"/>
+<path d="M28 86 Q14 82 18 70" stroke="#e6d0ff" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M92 86 Q106 82 102 70" stroke="#e6d0ff" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M44 18 Q60 4 76 18" stroke="#ffd700" stroke-width="3" fill="none"/>
+<circle cx="88" cy="34" r="5" fill="#ffe97a"/>
+<circle cx="96" cy="48" r="3" fill="#ffe97a"/>
+"##;
+
+const PENGUIN_EGG: &str = r##"
+<ellipse cx="60" cy="70" rx="32" ry="40" fill="#e6f4ff" stroke="#6fa8d6" stroke-width="3"/>
+<circle cx="50" cy="60" r="5" fill="#a9d1f2" opacity=".8"/>
+<circle cx="70" cy="78" r="7" fill="#a9d1f2" opacity=".7"/>
+<path d="M60 30 L60 22" stroke="#6fa8d6" stroke-width="3" stroke-linecap="round"/>
+"##;
+const PENGUIN_BABY: &str = r##"
+<ellipse cx="60" cy="80" rx="26" ry="24" fill="#2f3b4a"/>
+<ellipse cx="60" cy="80" rx="16" ry="18" fill="#f4f9ff"/>
+<circle cx="60" cy="46" r="22" fill="#2f3b4a"/>
+<ellipse cx="60" cy="52" rx="12" ry="10" fill="#f4f9ff"/>
+<circle cx="52" cy="44" r="3.5" fill="#1a1a1a"/>
+<circle cx="68" cy="44" r="3.5" fill="#1a1a1a"/>
+<path d="M56 52 L60 58 L64 52 Z" fill="#ffb74d"/>
+"##;
+const PENGUIN_TEEN: &str = r##"
+<ellipse cx="60" cy="82" rx="28" ry="26" fill="#26313f"/>
+<ellipse cx="60" cy="82" rx="18" ry="20" fill="#f4f9ff"/>
+<circle cx="60" cy="44" r="24" fill="#26313f"/>
+<ellipse cx="60" cy="50" rx="13" ry="11" fill="#f4f9ff"/>
+<circle cx="51" cy="42" r="4" fill="#111"/>
+<circle cx="69" cy="42" r="4" fill="#111"/>
+<path d="M55 51 L60 58 L65 51 Z" fill="#ffb74d"/>
+<path d="M32 82 Q20 88 26 98" stroke="#26313f" stroke-width="7" stroke-linecap="round" fill="none"/>
+"##;
+const PENGUIN_ADULT: &str = r##"
+<ellipse cx="60" cy="84" rx="30" ry="28" fill="#1f2a38"/>
+<ellipse cx="60" cy="84" rx="20" ry="22" fill="#f4f9ff"/>
+<circle cx="60" cy="42" r="26" fill="#1f2a38"/>
+<ellipse cx="60" cy="49" rx="14" ry="12" fill="#f4f9ff"/>
+<circle cx="50" cy="40" r="4.5" fill="#0d0d0d"/>
+<circle cx="70" cy="40" r="4.5" fill="#0d0d0d"/>
+<circle cx="51.5" cy="38.5" r="1.5" fill="#fff"/>
+<circle cx="71.5" cy="38.5" r="1.5" fill="#fff"/>
+<path d="M54 50 L60 58 L66 50 Z" fill="#ffb74d"/>
+<path d="M28 84 Q14 90 18 102" stroke="#1f2a38" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M92 84 Q106 90 102 102" stroke="#1f2a38" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M46 16 L60 6 L74 16 L60 24 Z" fill="#ffd700"/>
+"##;
+
+const PANDA_EGG: &str = r##"
+<ellipse cx="60" cy="70" rx="32" ry="40" fill="#f2f2f2" stroke="#bdbdbd" stroke-width="3"/>
+<circle cx="50" cy="60" r="5" fill="#d9d9d9" opacity=".9"/>
+<circle cx="70" cy="78" r="7" fill="#d9d9d9" opacity=".8"/>
+<path d="M60 30 L60 22" stroke="#bdbdbd" stroke-width="3" stroke-linecap="round"/>
+"##;
+const PANDA_BABY: &str = r##"
+<ellipse cx="60" cy="82" rx="26" ry="22" fill="#ffffff"/>
+<circle cx="60" cy="48" r="23" fill="#ffffff"/>
+<circle cx="38" cy="30" r="8" fill="#1f1f1f"/>
+<circle cx="82" cy="30" r="8" fill="#1f1f1f"/>
+<ellipse cx="50" cy="48" rx="6" ry="8" fill="#1f1f1f"/>
+<ellipse cx="70" cy="48" rx="6" ry="8" fill="#1f1f1f"/>
+<circle cx="50" cy="48" r="2" fill="#fff"/>
+<circle cx="70" cy="48" r="2" fill="#fff"/>
+<ellipse cx="60" cy="58" rx="4" ry="3" fill="#1f1f1f"/>
+"##;
+const PANDA_TEEN: &str = r##"
+<ellipse cx="60" cy="84" rx="28" ry="24" fill="#ffffff"/>
+<circle cx="60" cy="46" r="24" fill="#ffffff"/>
+<circle cx="36" cy="28" r="9" fill="#1a1a1a"/>
+<circle cx="84" cy="28" r="9" fill="#1a1a1a"/>
+<ellipse cx="50" cy="46" rx="6.5" ry="8.5" fill="#1a1a1a"/>
+<ellipse cx="70" cy="46" rx="6.5" ry="8.5" fill="#1a1a1a"/>
+<circle cx="50" cy="46" r="2.2" fill="#fff"/>
+<circle cx="70" cy="46" r="2.2" fill="#fff"/>
+<ellipse cx="60" cy="57" rx="4.5" ry="3.5" fill="#1a1a1a"/>
+"##;
+const PANDA_ADULT: &str = r##"
+<ellipse cx="60" cy="86" rx="30" ry="26" fill="#ffffff"/>
+<circle cx="60" cy="44" r="26" fill="#ffffff"/>
+<circle cx="34" cy="26" r="10" fill="#141414"/>
+<circle cx="86" cy="26" r="10" fill="#141414"/>
+<ellipse cx="49" cy="44" rx="7" ry="9" fill="#141414"/>
+<ellipse cx="71" cy="44" rx="7" ry="9" fill="#141414"/>
+<circle cx="49" cy="44" r="2.5" fill="#fff"/>
+<circle cx="71" cy="44" r="2.5" fill="#fff"/>
+<ellipse cx="60" cy="56" rx="5" ry="4" fill="#141414"/>
+<path d="M28 86 Q14 92 18 104" stroke="#ffffff" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M92 86 Q106 92 102 104" stroke="#ffffff" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="M40 78 Q60 90 80 78" stroke="#8bc34a" stroke-width="3" fill="none"/>
+"##;
+
+const SERVICE_NAME: &str = "ClassPoints";
+
+/// 服务模式下 stdout 无效，println! 会 panic，统一走这里：写 server.log；控制台模式额外打印。
+fn log_line(msg: &str) {
+    use std::io::Write;
+    let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let line = format!("[{}] {}", ts, msg);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("server.log")
+    {
+        let _ = writeln!(f, "{}", line);
+    }
+    if IS_CONSOLE.load(Ordering::Relaxed) {
+        println!("{}", line);
+    }
+}
+
+static IS_CONSOLE: AtomicBool = AtomicBool::new(false);
+
+/// 把工作目录切到 exe 所在目录。
+/// sc create 启动的服务默认工作目录是 C:\Windows\System32，
+/// 不切的话 class_points.db / ip.txt / static 都会跑到 System32 去。
+fn ensure_app_dir() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let _ = std::env::set_current_dir(dir);
+        }
+    }
+}
+
+/// 测试指定 IP:端口能否绑定（绑定后立即释放）
+fn can_bind(ip: std::net::IpAddr, port: u16) -> bool {
+    std::net::TcpListener::bind(std::net::SocketAddr::new(ip, port)).is_ok()
+}
+
+/// 判断端口在所有关键监听地址上是否都空闲。
+/// Windows 下 0.0.0.0:P 与 127.0.0.1:P 可被不同进程同时绑定，
+/// 仅探测 0.0.0.0 会漏掉回环被抢占的情况（本机页面打不开的根因），
+/// 因此必须同时探测 127.0.0.1、[::1] 与局域网 IP。
+fn port_is_usable(port: u16, lan_ip: &str, ipv6_ok: bool) -> bool {
+    if !can_bind(std::net::Ipv4Addr::UNSPECIFIED.into(), port)
+        || !can_bind(std::net::Ipv4Addr::LOCALHOST.into(), port)
+    {
+        return false;
+    }
+    if ipv6_ok && !can_bind(std::net::Ipv6Addr::LOCALHOST.into(), port) {
+        return false;
+    }
+    if let Ok(addr) = lan_ip.parse::<std::net::IpAddr>() {
+        if !addr.is_unspecified() && !can_bind(addr, port) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 从首选端口起顺延探测可用端口并直接绑定；全部占用时由系统分配空闲端口兜底。
+/// 返回 (已绑定监听器, 实际端口, 被跳过的端口列表)
+async fn bind_available_port(
+    start: u16,
+    lan_ip: &str,
+) -> (tokio::net::TcpListener, u16, Vec<u16>) {
+    let ipv6_ok = can_bind(std::net::Ipv6Addr::LOCALHOST.into(), 0);
+    let mut skipped = Vec::new();
+    for offset in 0..port_config::PORT_SCAN_RANGE {
+        let Some(port) = start.checked_add(offset) else {
+            break;
+        };
+        if port == 0 {
+            continue;
+        }
+        if !port_is_usable(port, lan_ip, ipv6_ok) {
+            skipped.push(port);
+            continue;
+        }
+        match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+            Ok(listener) => return (listener, port, skipped),
+            Err(_) => skipped.push(port),
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+        .await
+        .expect("无法绑定任何可用端口");
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    (listener, port, skipped)
+}
+
+async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
+    std::fs::create_dir_all("static/avatars").ok();
+    std::fs::create_dir_all("static/uploads").ok();
+
+    let conn = init_db();
+    let ip = std::env::var("CLASS_POINTS_IP")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| local_ip_address::local_ip().map(|i| i.to_string()).ok())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    let start_port = port_config::env_port().unwrap_or(port_config::DEFAULT_PORT);
+
+    // 先探测并绑定可用端口，再写 ip.txt / port.txt，确保对外公布的一定是真实可用端口
+    let (listener, port, skipped_ports) = bind_available_port(start_port, &ip).await;
+    if !skipped_ports.is_empty() {
+        log_line(&format!(
+            "检测到 {} 个冲突端口，已自动顺延: {:?}",
+            skipped_ports.len(),
+            skipped_ports
+        ));
+    }
+
+    let base_url = format!("http://{}:{}", ip, port);
+    let ip_txt = format!(
+        "局域网IP: {}\n端口: {}\n大屏展示: {}/display\n扫码页: {}/qr\n管理后台: {}/admin\n报表: {}/report\n",
+        ip, port, base_url, base_url, base_url, base_url
+    );
+    if let Err(e) = std::fs::write("ip.txt", &ip_txt) {
+        log_line(&format!("写 ip.txt 失败: {}", e));
+    }
+    if let Err(e) = std::fs::write("port.txt", port.to_string()) {
+        log_line(&format!("写 port.txt 失败: {}", e));
+    }
+
+    let state = AppState {
+        db: Arc::new(Mutex::new(conn)),
+        base_url: base_url.clone(),
+        admin_sessions: Arc::new(Mutex::new(HashSet::new())),
+    };
+
+    let app = Router::new()
+        .route("/", get(display_page))
+        .route("/display", get(display_page))
+        .route("/edit/:id", get(edit_page))
+        .route("/admin", get(admin_page))
+        .route("/manual", get(manual_page))
+        .route("/api/admin/login", post(api_admin_login))
+        .route("/api/admin/status", get(api_admin_status))
+        .route("/api/admin/password", post(api_admin_change_password))
+        .route("/report", get(report_page))
+        .route("/qr", get(qr_page))
+        .route("/qr/:id", get(qr_png))
+        .route("/api/students", get(api_students).post(api_add_student))
+        .route("/api/students/import", post(api_import_students))
+        .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))
+        .route("/api/settings", get(api_get_settings))
+        .route("/api/settings/class_name", post(api_set_class_name))
+        .route("/api/students/:id/add", post(api_add_points))
+        .route("/api/students/:id/avatar", post(api_upload_avatar))
+        .route("/api/students/:id/pet", post(api_update_pet))
+        .route("/api/pet_options", get(api_pet_options))
+        .route("/api/batch_add", post(api_batch_add))
+        .route("/api/rules", get(api_rules).post(api_add_rule))
+        .route("/api/rules/:id", axum::routing::delete(api_delete_rule))
+        .route("/api/logs", get(api_logs))
+        .route("/api/logs/:id/undo", post(api_undo_log))
+        .route("/api/rewards", get(api_rewards).post(api_add_reward))
+        .route("/api/redeem", post(api_redeem))
+        .route("/api/redemptions", get(api_redemptions))
+        .route("/api/redemptions/:id/undo", post(api_undo_redemption))
+        .route("/api/report", get(api_report))
+        .route("/api/week_gain", get(api_week_gain))
+        .nest_service("/static", ServeDir::new("static"))
+        .with_state(state.clone())
+        // 鉴权中间件与登录接口共享同一份 admin_sessions（Arc 克隆）
+        .layer(middleware::from_fn_with_state(state, admin_auth_middleware));
+
+    let addr = listener.local_addr().unwrap_or_else(|_| {
+        SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), port)
+    });
+    log_line("========================================");
+    log_line(&format!("大屏展示页: {}/display", base_url));
+    log_line(&format!("管理后台:   {}/admin", base_url));
+    log_line(&format!("积分报表:   {}/report", base_url));
+    log_line(&format!("扫码页:     {}/qr", base_url));
+    log_line(&format!("手机编辑:   {}/edit/<id>", base_url));
+    log_line(&format!("监听:       {}", addr));
+    log_line("========================================");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            // 收到 Stop/Shutdown 或 Ctrl+C 时，*rx 被置为 true
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+}
+
+fn service_main(_arguments: Vec<OsString>) {
+    if let Err(e) = run_service() {
+        log_line(&format!("服务运行失败: {:?}", e));
+    }
+}
+
+fn run_service() -> windows_service::Result<()> {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let handler = move |control_event| -> ServiceControlHandlerResult {
+        match control_event {
+            ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
+                let _ = shutdown_tx.send(true);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        }
+    };
+    let status_handle = service_control_handler::register(SERVICE_NAME, handler)?;
+
+    status_handle.set_service_status(ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: ServiceState::Running,
+        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint: Duration::ZERO,
+        process_id: None,
+    })?;
+    log_line("ClassPoints 服务已启动");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    rt.block_on(run_server(shutdown_rx));
+
+    status_handle.set_service_status(ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: ServiceState::Stopped,
+        controls_accepted: ServiceControlAccept::empty(),
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint: Duration::ZERO,
+        process_id: None,
+    })?;
+    log_line("ClassPoints 服务已停止");
+    Ok(())
+}
+
+windows_service::define_windows_service!(ffi_service_main, service_main);
+
+fn run_console() {
+    IS_CONSOLE.store(true, Ordering::Relaxed);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    rt.block_on(async {
+        let (tx, rx) = watch::channel(false);
+        let ctrl_tx = tx.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            log_line("收到 Ctrl+C，正在停止...");
+            let _ = ctrl_tx.send(true);
+        });
+        run_server(rx).await;
+    });
+}
+
+fn main() {
+    ensure_app_dir();
+
+    // 双击运行 / 传 --console 时按普通控制台程序跑，方便调试
+    if std::env::args().any(|a| a == "--console") {
+        run_console();
+        return;
+    }
+
+    // 由 SCM 启动时 start 会阻塞直到服务停止；
+    // 直接双击（非服务上下文）时返回 Err，回退到控制台模式。
+    if let Err(e) = service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
+        log_line(&format!("未检测到服务管理器，按控制台模式运行: {:?}", e));
+        run_console();
+    }
+}

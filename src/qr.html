@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8"><title>扫码加分</title>
+<style>
+body{font-family:"Comic Sans MS","Microsoft YaHei",sans-serif;padding:0;background:linear-gradient(135deg,#fff3cd,#ffd6e0 45%,#cde7ff);margin:0;color:#3a2d4d}
+.cartoon-nav{position:sticky;top:0;z-index:100;display:flex;justify-content:center;align-items:center;gap:12px;padding:14px 20px;border-bottom:4px dashed rgba(255,255,255,.8);transition:background .6s;box-shadow:0 6px 18px rgba(0,0,0,.08)}
+.cartoon-nav[data-theme="cloud"]{background:linear-gradient(90deg,#a8e6ff,#ffffff,#a8e6ff)}
+.cartoon-nav[data-theme="rainbow"]{background:linear-gradient(90deg,#ff9aa2,#ffdac1,#e2f0cb,#b5ead7,#c7ceea)}
+.cartoon-nav[data-theme="star"]{background:linear-gradient(90deg,#2b2d6e,#4b3f9e,#2b2d6e)}
+.cartoon-nav[data-theme="lollipop"]{background:linear-gradient(90deg,#ffb7c5,#ffe29a,#ffb7c5)}
+.cartoon-nav[data-theme="whale"]{background:linear-gradient(90deg,#7ec8ff,#b8e3ff,#7ec8ff)}
+.cartoon-nav[data-theme="rocket"]{background:linear-gradient(90deg,#ff8a65,#ffd54f,#ff8a65)}
+.nav-btn{padding:10px 22px;border-radius:999px;background:#fff;color:#5a3d7a;text-decoration:none;font-size:17px;font-weight:bold;border:3px solid #fff;box-shadow:0 4px 0 rgba(0,0,0,.12);transition:.2s}
+.nav-btn:hover{transform:translateY(-2px) rotate(-1deg)}
+.nav-btn.active{background:#ffe066;border-color:#ffb703;color:#7a4a00}
+.nav-emoji{display:inline-block;margin-right:6px;animation:float 2.6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(6deg)}}
+.container{padding:22px 26px}
+h2{color:#ff6b9d;margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
+.card{background:#fff;border:4px solid #fff;border-radius:22px;padding:16px;text-align:center;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 26px rgba(0,0,0,.08)}
+.card img{width:200px;height:200px;border-radius:12px;background:#fff}
+.name{font-weight:bold;margin-top:6px;color:#4a3b6b}
+.no{color:#9b8db0;font-size:12px}
+</style></head>
+<body>
+<nav class="cartoon-nav" id="cartoonNav" data-theme="whale">
+  <a class="nav-btn" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
+  <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
+  <a class="nav-btn active" href="/qr"><span class="nav-emoji">📱</span>扫码页</a>
+  <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
+  <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
+  <a class="nav-btn" href="/admin"><span class="nav-emoji">⚙️</span>管理后台</a>
+</nav>
+
+<div class="container">
+  <h2>扫码进入手机编辑页</h2>
+  <div class="grid" id="grid"></div>
+</div>
+<script>
+const themes=['cloud','rainbow','star','lollipop','whale','rocket'];
+function randomTheme(){
+  const nav=document.getElementById('cartoonNav');
+  const others=themes.filter(t=>t!==nav.dataset.theme);
+  nav.dataset.theme=others[Math.floor(Math.random()*others.length)];
+}
+randomTheme();
+
+async function load(){
+  const students=await (await fetch('/api/students')).json();
+  document.getElementById('grid').innerHTML=students.map(s=>`
+    <div class="card">
+      <img src="/qr/${s.id}" alt="二维码">
+      <div class="name">${s.name}</div>
+      <div class="no">${s.student_no}</div>
+    </div>`).join('');
+}
+load();
+</script></body></html>

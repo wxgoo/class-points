@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8"><title>管理后台</title>
+<style>
+body{font-family:"Comic Sans MS","Microsoft YaHei",sans-serif;padding:0;background:linear-gradient(135deg,#fff3cd,#ffd6e0 45%,#cde7ff);margin:0;color:#3a2d4d}
+.cartoon-nav{position:sticky;top:0;z-index:100;display:flex;justify-content:center;align-items:center;gap:12px;padding:14px 20px;border-bottom:4px dashed rgba(255,255,255,.8);transition:background .6s;box-shadow:0 6px 18px rgba(0,0,0,.08)}
+.cartoon-nav[data-theme="cloud"]{background:linear-gradient(90deg,#a8e6ff,#ffffff,#a8e6ff)}
+.cartoon-nav[data-theme="rainbow"]{background:linear-gradient(90deg,#ff9aa2,#ffdac1,#e2f0cb,#b5ead7,#c7ceea)}
+.cartoon-nav[data-theme="star"]{background:linear-gradient(90deg,#2b2d6e,#4b3f9e,#2b2d6e)}
+.cartoon-nav[data-theme="lollipop"]{background:linear-gradient(90deg,#ffb7c5,#ffe29a,#ffb7c5)}
+.cartoon-nav[data-theme="whale"]{background:linear-gradient(90deg,#7ec8ff,#b8e3ff,#7ec8ff)}
+.cartoon-nav[data-theme="rocket"]{background:linear-gradient(90deg,#ff8a65,#ffd54f,#ff8a65)}
+.nav-btn{padding:10px 22px;border-radius:999px;background:#fff;color:#5a3d7a;text-decoration:none;font-size:17px;font-weight:bold;border:3px solid #fff;box-shadow:0 4px 0 rgba(0,0,0,.12);transition:.2s}
+.nav-btn:hover{transform:translateY(-2px) rotate(-1deg)}
+.nav-btn.active{background:#ffe066;border-color:#ffb703;color:#7a4a00}
+.nav-emoji{display:inline-block;margin-right:6px;animation:float 2.6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(6deg)}}
+.container{padding:20px 26px}
+.card{background:#fff;border:4px solid #fff;border-radius:24px;padding:18px;margin-bottom:18px;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 28px rgba(0,0,0,.08)}
+h2{color:#ff6b9d;margin-top:0}
+table{width:100%;border-collapse:collapse}
+td,th{padding:8px;border-bottom:1px dashed #e6dcf5;text-align:left}
+button{padding:8px 16px;border-radius:999px;border:none;background:#ff8fab;color:#fff;cursor:pointer;margin:2px;font-weight:bold;box-shadow:0 3px 0 #e06c8a}
+button:hover{background:#ff6b9d}
+input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px;outline:none}
+/* 登录遮罩 */
+#loginMask{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#fff3cd,#ffd6e0 45%,#cde7ff)}
+#loginMask .box{background:#fff;border:5px solid #fff;border-radius:28px;padding:34px 40px;text-align:center;box-shadow:0 12px 0 rgba(0,0,0,.08),0 20px 40px rgba(0,0,0,.12);max-width:420px}
+#loginMask h2{font-size:26px;margin:0 0 6px}
+#loginMask p{color:#8a7aa0;margin:0 0 18px}
+#loginMask input{display:block;width:100%;margin:10px 0;font-size:18px;text-align:center;letter-spacing:2px}
+#loginMask button{font-size:18px;padding:10px 40px;margin-top:8px}
+#loginMsg{color:#ff6b9d;min-height:22px;font-weight:bold;margin-top:8px}
+</style></head>
+<body>
+<div id="loginMask">
+  <div class="box">
+    <h2>🔒 管理后台</h2>
+    <p>请输入管理密码</p>
+    <!-- 不用 type=password，避免 Edge/Chrome 弹出"保存密码" -->
+    <input id="adminPwd" type="text" placeholder="密码" autocomplete="off" spellcheck="false"
+           style="-webkit-text-security:disc;text-security:disc" data-lpignore="true">
+    <button onclick="doLogin()">进入</button>
+    <div id="loginMsg"></div>
+    <div style="margin-top:14px"><a href="/display" style="color:#8a7aa0;font-size:14px;text-decoration:none;border-bottom:1px dashed #c9b8dd">← 返回大屏</a></div>
+  </div>
+</div>
+<nav class="cartoon-nav" id="cartoonNav" data-theme="rainbow">
+  <a class="nav-btn" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
+  <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
+  <a class="nav-btn" href="/qr"><span class="nav-emoji">📱</span>扫码页</a>
+  <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
+  <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
+  <a class="nav-btn active" href="/admin"><span class="nav-emoji">⚙️</span>管理后台</a>
+</nav>
+
+<div class="container">
+<div class="card">
+  <h2>🏫 班级与学生名单</h2>
+  <div style="margin-bottom:12px">
+    <label>班级名称：</label>
+    <input id="className" placeholder="如：五年级三班" style="width:180px">
+    <button onclick="saveClassName()">保存班级名</button>
+    <span id="classTip" style="color:#888;font-size:13px"></span>
+  </div>
+  <div id="stuTable"></div>
+  <div style="margin-top:10px;border-top:2px dashed #eee;padding-top:10px">
+    <b>新增学生</b><br>
+    <input id="newName" placeholder="姓名" style="width:120px">
+    <input id="newNo" placeholder="学号（可空）" style="width:140px">
+    <input id="newGroup" placeholder="分组（可空）" style="width:120px">
+    <button onclick="addStudent()">添加</button>
+  </div>
+  <div style="margin-top:10px;border-top:2px dashed #eee;padding-top:10px">
+    <b>批量导入名单</b>（从 Excel 复制多行，粘贴到下面；支持"姓名 学号 分组"用 Tab 或逗号分隔）<br>
+    <textarea id="importText" rows="6" style="width:100%;border:2px solid #d9c9f0;border-radius:12px;padding:8px;font-family:monospace" placeholder="张三	2024001	第一组&#10;李四	2024002	第一组&#10;王五	2024003	第二组"></textarea><br>
+    <label><input type="checkbox" id="importReplace" checked> 覆盖现有名单（先清空再导入）</label>
+    <button onclick="importStudents()">导入名单</button>
+    <span id="importTip" style="color:#ff6b9d;font-weight:bold"></span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>批量加分</h2>
+  <div id="stuList"></div>
+  <input id="delta" type="number" placeholder="分值" value="1" style="width:80px">
+  <input id="rule" type="text" placeholder="项目名称" value="全班作业">
+  <select id="batchOperator">
+    <option value="">操作人（学科）</option>
+    <option>语文</option><option>数学</option><option>英语</option><option>科学</option>
+    <option>体育</option><option>音乐</option><option>美术</option><option>道德与法治</option>
+    <option>信息科技</option><option>班主任</option><option>其他</option>
+  </select>
+  <input id="batchNote" type="text" placeholder="备注（可选）">
+  <button onclick="batchAdd()">批量加分</button>
+</div>
+
+<div class="card">
+  <h2>积分规则</h2>
+  <div id="ruleList"></div>
+  <input id="rname" placeholder="规则名">
+  <input id="rdelta" type="number" placeholder="分值" value="1" style="width:80px">
+  <input id="rcat" placeholder="分类" value="课堂" style="width:80px">
+  <button onclick="addRule()">添加</button>
+</div>
+
+<div class="card">
+  <h2>奖品管理</h2>
+  <div id="rewardList"></div>
+  <input id="wname" placeholder="奖品名">
+  <input id="wcost" type="number" placeholder="所需积分" value="10" style="width:90px">
+  <input id="wstock" type="number" placeholder="库存(-1不限)" value="-1" style="width:100px">
+  <button onclick="addReward()">添加奖品</button>
+</div>
+
+<div class="card">
+  <h2>操作记录（可撤销）</h2>
+  <div id="logList"></div>
+</div>
+
+<div class="card">
+  <h2>兑换记录（可撤销）</h2>
+  <div id="redeemList"></div>
+</div>
+
+<div class="card">
+  <h2>🔒 修改管理密码</h2>
+  <input id="oldPwd" type="text" placeholder="当前密码" autocomplete="off" spellcheck="false"
+         style="width:150px;-webkit-text-security:disc;text-security:disc" data-lpignore="true">
+  <input id="newPwd" type="text" placeholder="新密码" autocomplete="off" spellcheck="false"
+         style="width:150px;-webkit-text-security:disc;text-security:disc" data-lpignore="true">
+  <button onclick="changePwd()">修改密码</button>
+  <span id="pwdTip" style="color:#ff6b9d;font-weight:bold"></span>
+</div>
+</div>
+
+<script>
+// ---------- 登录鉴权 ----------
+let adminToken = ''; // 只存内存：关闭/刷新页面即失效，每次打开都要重新输入密码
+function authHeaders(extra){
+  const h = Object.assign({}, extra||{});
+  if(adminToken) h['X-Admin-Token'] = adminToken;
+  return h;
+}
+async function apiFetch(url, opt){
+  opt = opt || {};
+  opt.headers = authHeaders(opt.headers);
+  const r = await fetch(url, opt);
+  if(r.status === 401){ showLogin('登录已过期，请重新输入'); throw new Error('unauthorized'); }
+  return r;
+}
+function showLogin(msg){
+  document.getElementById('loginMask').style.display='flex';
+  if(msg) document.getElementById('loginMsg').textContent=msg;
+}
+async function doLogin(){
+  const pwd = document.getElementById('adminPwd').value;
+  document.getElementById('loginMsg').textContent='';
+  try{
+    const r = await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});
+    if(!r.ok){ document.getElementById('adminPwd').value=''; document.getElementById('loginMsg').textContent='密码错误，请重试'; return; }
+    const j = await r.json();
+    adminToken = j.token; // 仅内存，不落盘
+    document.getElementById('loginMask').style.display='none';
+    loadAll();
+  }catch(e){ document.getElementById('loginMsg').textContent='登录失败，请检查网络'; }
+}
+document.getElementById('adminPwd').addEventListener('keydown',e=>{ if(e.key==='Enter') doLogin(); });
+async function boot(){
+  // 每次打开后台都必须输密码，不自动沿用任何历史登录状态
+  showLogin();
+}
+
+const themes=['cloud','rainbow','star','lollipop','whale','rocket'];
+function randomTheme(){
+  const nav=document.getElementById('cartoonNav');
+  const others=themes.filter(t=>t!==nav.dataset.theme);
+  nav.dataset.theme=others[Math.floor(Math.random()*others.length)];
+}
+randomTheme();
+
+let students=[];
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function loadStudents(){
+  students=await (await apiFetch('/api/students')).json();
+  // 批量加分复选框
+  document.getElementById('stuList').innerHTML=students.map(s=>`<label style="display:inline-block;margin:4px"><input type="checkbox" value="${s.id}">${esc(s.name)}(${esc(s.group_name)})</label>`).join('');
+  // 名单管理表格
+  document.getElementById('stuTable').innerHTML=students.length?(
+    '<table><tr><th>姓名</th><th>学号</th><th>分组</th><th>当前积分</th><th>操作</th></tr>'+
+    students.map(s=>`<tr>
+      <td><input id="n_${s.id}" value="${esc(s.name)}" style="width:100px"></td>
+      <td><input id="no_${s.id}" value="${esc(s.student_no)}" style="width:120px"></td>
+      <td><input id="g_${s.id}" value="${esc(s.group_name)}" style="width:100px"></td>
+      <td>${s.points}</td>
+      <td><button onclick="saveStudent(${s.id})">保存</button><button onclick="delStudent(${s.id})">删除</button></td>
+    </tr>`).join('')+'</table>'
+  ):'<p style="color:#888">名单为空，请在下方添加或批量导入。</p>';
+}
+async function loadClassName(){
+  const r=await (await apiFetch('/api/settings')).json();
+  document.getElementById('className').value=r.class_name||'';
+}
+async function saveClassName(){
+  const v=document.getElementById('className').value.trim();
+  if(!v)return alert('班级名不能为空');
+  await apiFetch('/api/settings/class_name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_name:v})});
+  const tip=document.getElementById('classTip'); tip.textContent='已保存 ✓'; setTimeout(()=>tip.textContent='',2000);
+}
+async function addStudent(){
+  const name=document.getElementById('newName').value.trim();
+  if(!name)return alert('请填姓名');
+  await apiFetch('/api/students',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    name, student_no:document.getElementById('newNo').value.trim(), group_name:document.getElementById('newGroup').value.trim()||'未分组'
+  })});
+  document.getElementById('newName').value='';document.getElementById('newNo').value='';document.getElementById('newGroup').value='';
+  loadStudents();
+}
+async function saveStudent(id){
+  await apiFetch('/api/students/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    name:document.getElementById('n_'+id).value.trim(),
+    student_no:document.getElementById('no_'+id).value.trim(),
+    group_name:document.getElementById('g_'+id).value.trim()||'未分组'
+  })});
+  loadStudents();
+}
+async function delStudent(id){
+  if(!confirm('确定删除该学生？相关积分记录和兑换记录也会删除。'))return;
+  await apiFetch('/api/students/'+id,{method:'DELETE'});
+  loadStudents();
+}
+async function importStudents(){
+  const text=document.getElementById('importText').value;
+  if(!text.trim())return alert('请先粘贴名单');
+  const replace=document.getElementById('importReplace').checked;
+  const r=await apiFetch('/api/students/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,replace})});
+  if(!r.ok){alert('导入失败');return;}
+  const list=await r.json();
+  document.getElementById('importTip').textContent='已导入 '+list.length+' 名学生 ✓';
+  document.getElementById('importText').value='';
+  loadStudents();
+}
+async function batchAdd(){
+  const ids=[...document.querySelectorAll('#stuList input:checked')].map(e=>+e.value);
+  if(!ids.length)return alert('请选择学生');
+  await apiFetch('/api/batch_add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    student_ids:ids, delta:+document.getElementById('delta').value,
+    rule_name:document.getElementById('rule').value,
+    operator:document.getElementById('batchOperator').value,
+    note:document.getElementById('batchNote').value
+  })});
+  alert('已批量加分'); loadLogs(); loadStudents();
+}
+async function loadRules(){
+  const rules=await (await apiFetch('/api/rules')).json();
+  document.getElementById('ruleList').innerHTML=rules.map(r=>`<div>${r.name} ${r.delta>0?'+':''}${r.delta} [${r.category}] <button onclick="delRule(${r.id})">删除</button></div>`).join('');
+}
+async function addRule(){
+  await apiFetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('rname').value,delta:+document.getElementById('rdelta').value,category:document.getElementById('rcat').value})});
+  loadRules();
+}
+async function delRule(id){await apiFetch('/api/rules/'+id,{method:'DELETE'});loadRules();}
+async function loadRewards(){
+  const list=await (await apiFetch('/api/rewards')).json();
+  document.getElementById('rewardList').innerHTML=list.map(r=>`<div>${r.name}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}）</div>`).join('');
+}
+async function addReward(){
+  await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('wname').value,cost:+document.getElementById('wcost').value,stock:+document.getElementById('wstock').value})});
+  loadRewards();
+}
+async function loadLogs(){
+  const logs=await (await apiFetch('/api/logs?limit=100')).json();
+  document.getElementById('logList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>操作人</th><th>项目</th><th>分值</th><th>备注</th><th>操作</th></tr>'+logs.map(l=>`<tr><td>${l.created_at}</td><td>${l.student_name}</td><td>${esc(l.operator)||'-'}</td><td>${l.rule_name}</td><td>${l.delta>0?'+':''}${l.delta}</td><td>${l.note}</td><td>${l.undone?'已撤销':'<button onclick="undoLog('+l.id+')">撤销</button>'}</td></tr>`).join('')+'</table>';
+}
+async function undoLog(id){await apiFetch('/api/logs/'+id+'/undo',{method:'POST'});loadLogs();loadStudents();}
+async function loadRedemptions(){
+  const list=await (await apiFetch('/api/redemptions')).json();
+  document.getElementById('redeemList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>奖品</th><th>扣分</th><th>操作</th></tr>'+list.map(r=>`<tr><td>${r.created_at}</td><td>${r.student_name}</td><td>${r.reward_name}</td><td>${r.cost}</td><td>${r.undone?'已撤销':'<button onclick="undoRedeem('+r.id+')">撤销</button>'}</td></tr>`).join('')+'</table>';
+}
+async function undoRedeem(id){await apiFetch('/api/redemptions/'+id+'/undo',{method:'POST'});loadRedemptions();loadRewards();}
+async function changePwd(){
+  const old_password=document.getElementById('oldPwd').value;
+  const new_password=document.getElementById('newPwd').value.trim();
+  if(!new_password){alert('新密码不能为空');return;}
+  const r=await apiFetch('/api/admin/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({old_password,new_password})});
+  const tip=document.getElementById('pwdTip');
+  if(r.ok){tip.textContent='密码已修改 ✓';document.getElementById('oldPwd').value='';document.getElementById('newPwd').value='';setTimeout(()=>tip.textContent='',2500);}
+  else{tip.textContent='当前密码错误';}
+}
+function loadAll(){ loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadRedemptions(); }
+boot();
+</script></body></html>

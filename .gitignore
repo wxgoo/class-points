@@ -1,0 +1,12 @@
+/target/
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.log
+ip.txt
+port.txt
+display_mode.txt
+show_signal
+edge_profile/
+static/uploads/
+程序包/static/uploads/
