@@ -62,6 +62,7 @@
   <a class="nav-btn active" href="/display"><span class="nav-emoji">🏆</span>大屏展示</a>
   <a class="nav-btn" href="/report"><span class="nav-emoji">📊</span>积分报表</a>
   <a class="nav-btn" href="/qr"><span class="nav-emoji">📱</span>扫码页</a>
+  <button class="nav-btn" onclick="showSiteQr()"><span class="nav-emoji">📲</span>手机扫码进站</button>
   <button class="nav-btn" onclick="randomTheme()"><span class="nav-emoji">🎨</span>换皮肤</button>
   <a class="nav-btn" href="/manual"><span class="nav-emoji">📖</span>使用手册</a>
   <a class="nav-btn" href="/admin"><span class="nav-emoji">⚙️</span>管理后台</a>
@@ -165,5 +166,6 @@ async function loadClassName(){
 loadClassName();setInterval(loadClassName,10000);
 refresh();setInterval(refresh,2000);
 </script>
+<script src="/static/site_qr.js"></script>
 </body>
 </html>

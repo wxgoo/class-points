@@ -43,6 +43,7 @@ th{background:#fff0f5;color:#ff6b9d}
   <a class="nav-btn" href="/display"><span>🏆</span>大屏展示</a>
   <a class="nav-btn" href="/report"><span>📊</span>积分报表</a>
   <a class="nav-btn" href="/qr"><span>📱</span>扫码页</a>
+  <button class="nav-btn" onclick="showSiteQr()"><span>📲</span>手机扫码进站</button>
   <a class="nav-btn active" href="/manual"><span>📖</span>使用手册</a>
   <a class="nav-btn" href="/admin"><span>⚙️</span>管理后台</a>
 </nav>
@@ -73,6 +74,7 @@ th{background:#fff0f5;color:#ff6b9d}
   <tr><th>页面</th><th>谁用</th><th>干什么</th></tr>
   <tr><td><span class="k">大屏展示</span></td><td>全班看</td><td>积分排行榜，头像、分数、宠物、段位一屏显示，30-40 人自动排版</td></tr>
   <tr><td><span class="k">扫码页</span></td><td>老师投影</td><td>每个学生一张二维码，打印或投影让学生扫</td></tr>
+  <tr><td><span class="k">手机扫码进站</span></td><td>顶部导航按钮</td><td>弹出站点二维码与局域网地址，手机扫码直接打开积分榜（需同一局域网，端口自动同步）</td></tr>
   <tr><td><span class="k">手机编辑页</span></td><td>学生</td><td>扫码进入，查看积分、换头像、选宠物、兑换奖品（不能加分）</td></tr>
   <tr><td><span class="k">管理后台</span></td><td>老师</td><td>每次需密码。批量加分、名单管理、规则/奖品设置、撤销记录</td></tr>
   <tr><td><span class="k">积分报表</span></td><td>老师</td><td>按时间查看各学生积分明细</td></tr>
@@ -121,4 +123,5 @@ th{background:#fff0f5;color:#ff6b9d}
 
 <div class="foot">小星星积分榜 · 使用手册 · 默认管理密码 1234（建议首次登录后修改）</div>
 </div></div>
+<script src="/static/site_qr.js"></script>
 </body></html>

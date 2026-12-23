@@ -35,6 +35,7 @@
   <a class="nav-btn" href="/display">🏆 大屏</a>
   <a class="nav-btn" href="/report">📊 报表</a>
   <a class="nav-btn" href="/qr">📱 扫码页</a>
+  <button class="nav-btn" onclick="showSiteQr()">📲 手机扫码进站</button>
   <a class="nav-btn" href="/manual">📖 手册</a>
   <a class="nav-btn" href="/admin">⚙️ 管理</a>
 </nav>
@@ -129,5 +130,6 @@ async function savePetName(){
 }
 loadRewards();loadPetChoices();refreshMe();
 </script>
+<script src="/static/site_qr.js"></script>
 </body>
 </html>

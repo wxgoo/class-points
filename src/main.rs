@@ -224,7 +224,8 @@ async fn admin_auth_middleware(
         || (method == Method::GET && matches!(
             path.as_str(),
             "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules"
-                | "/api/rewards" | "/api/report" | "/api/week_gain"
+                | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
+                | "/api/site_url"
         ))
         || (method == Method::POST && matches!(
             path.as_str(),
@@ -559,8 +560,7 @@ async fn qr_page() -> Html<&'static str> {
     Html(include_str!("qr.html"))
 }
 
-async fn qr_png(Path(id): Path<i64>, State(state): State<AppState>) -> Response {
-    let url = format!("{}/edit/{}", state.base_url, id);
+fn render_qr_png(url: &str) -> Response {
     let code = match QrCode::new(url.as_bytes()) {
         Ok(c) => c,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -575,6 +575,20 @@ async fn qr_png(Path(id): Path<i64>, State(state): State<AppState>) -> Response 
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     ([(axum::http::header::CONTENT_TYPE, "image/png")], buf).into_response()
+}
+
+async fn qr_png(Path(id): Path<i64>, State(state): State<AppState>) -> Response {
+    render_qr_png(&format!("{}/edit/{}", state.base_url, id))
+}
+
+/// 站点入口二维码：手机在局域网内扫码直接打开本站点（自动使用实际端口）
+async fn site_qr_png(State(state): State<AppState>) -> Response {
+    render_qr_png(&state.base_url)
+}
+
+/// 站点局域网地址（供弹窗展示与复制，与二维码内容一致）
+async fn site_url(State(state): State<AppState>) -> String {
+    state.base_url.clone()
 }
 
 async fn api_students(State(state): State<AppState>) -> Json<Vec<Student>> {
@@ -1591,6 +1605,8 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/report", get(report_page))
         .route("/qr", get(qr_page))
         .route("/qr/:id", get(qr_png))
+        .route("/api/qr/site", get(site_qr_png))
+        .route("/api/site_url", get(site_url))
         .route("/api/students", get(api_students).post(api_add_student))
         .route("/api/students/import", post(api_import_students))
         .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))
