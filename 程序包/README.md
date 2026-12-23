@@ -45,6 +45,11 @@ setup.exe --dir=D:\ClassPoints
 - 安装过程与直接运行 `setup.exe` 一致（可交互改安装路径，或命令行 `小星星积分榜_一键安装包.exe --dir=D:\ClassPoints` 静默安装）
 - 开发打包命令：`installer.exe --pack <程序包目录> <输出exe>`
 
+### 从 Release 下载一键安装包
+
+- Gitee：https://gitee.com/wxgoo/class-points/releases/tag/v1.0.0 （附件 `小星星积分榜_一键安装包.exe`）
+- GitHub：https://github.com/wxgoo/class-points/releases/tag/v1.0.0 （附件 `ClassPoints_Setup_v1.0.0.exe`）
+
 ## 卸载 —— 走 Windows 设置（`setup` 只负责安装）
 
 Windows 设置 → 应用 → 应用和功能 → 找到"小星星积分榜"→ 卸载；或控制面板 → 程序和功能 → 小星星积分榜 → 卸载。
