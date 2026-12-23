@@ -104,6 +104,7 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
   </select>
   <input id="batchNote" type="text" placeholder="备注（可选）">
   <button onclick="batchAdd()">批量加分</button>
+  <div style="margin-top:8px;font-size:13px;color:#8a7aa0">💡 加分/扣分（含批量）都会记入下方「积分变动记录」，填错可点「撤销」自动回滚该笔积分。</div>
 </div>
 
 <div class="card">
@@ -126,8 +127,13 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 </div>
 
 <div class="card">
-  <h2>操作记录（可撤销）</h2>
+  <h2>积分变动记录（可撤销） <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（给学生加分/扣分的记录，撤销会回滚该笔积分；删除规则或奖品请到下方回收站恢复）</span></h2>
   <div id="logList"></div>
+</div>
+
+<div class="card">
+  <h2>🗑 回收站（已删除内容，可恢复） <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（规则、奖品、学生及覆盖前名单快照均可一键恢复）</span></h2>
+  <div id="deletedList"></div>
 </div>
 
 <div class="card">
@@ -267,9 +273,9 @@ async function saveStudent(id){
   loadStudents();
 }
 async function delStudent(id){
-  if(!confirm('确定删除该学生？相关积分记录和兑换记录也会删除。'))return;
+  if(!confirm('确定删除该学生？相关积分记录和兑换记录会一并进入回收站，可在后台恢复。'))return;
   await apiFetch('/api/students/'+id,{method:'DELETE'});
-  loadStudents();
+  loadStudents();loadDeleted();
 }
 async function importStudents(){
   const text=document.getElementById('importText').value;
@@ -280,7 +286,7 @@ async function importStudents(){
   const list=await r.json();
   document.getElementById('importTip').textContent='已导入 '+list.length+' 名学生 ✓';
   document.getElementById('importText').value='';
-  loadStudents();
+  loadStudents();loadDeleted();
 }
 async function batchAdd(){
   const ids=[...document.querySelectorAll('#stuList input:checked')].map(e=>+e.value);
@@ -296,7 +302,8 @@ async function batchAdd(){
     operator:document.getElementById('batchOperator').value,
     note:document.getElementById('batchNote').value
   })});
-  alert('已批量加分'); loadLogs(); loadStudents();
+  alert('已批量' + (delta>0 ? '加分' : '扣分') + '，已记入「积分变动记录」；如填错可在下方记录中点「撤销」回滚该笔积分。');
+  loadLogs(); loadStudents();
 }
 let pointRules=[];
 function renderRuleSelect(){
@@ -322,7 +329,10 @@ async function addRule(){
   await apiFetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('rname').value,delta:+document.getElementById('rdelta').value,category:document.getElementById('rcat').value})});
   loadRules();
 }
-async function delRule(id){await apiFetch('/api/rules/'+id,{method:'DELETE'});loadRules();}
+async function delRule(id){
+  if(!confirm('确定删除该积分规则？删除后可在「回收站」一键恢复。'))return;
+  await apiFetch('/api/rules/'+id,{method:'DELETE'});loadRules();loadDeleted();
+}
 async function loadRewards(){
   const list=await (await apiFetch('/api/rewards')).json();
   document.getElementById('rewardList').innerHTML=list.length?list.map(r=>`<div>${esc(r.name)}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}，${r.valid_days>0?r.valid_days+'天有效':'不限期'}）
@@ -341,15 +351,33 @@ async function setValidDays(id){
   loadRewards();
 }
 async function delReward(id){
-  if(!confirm('确定删除该奖品？已兑换记录不受影响。'))return;
+  if(!confirm('确定删除该奖品？已兑换记录不受影响，删除后可在「回收站」一键恢复。'))return;
   await apiFetch('/api/rewards/'+id,{method:'DELETE'});
-  loadRewards();
+  loadRewards();loadDeleted();
+}
+async function loadDeleted(){
+  const list=await (await apiFetch('/api/deleted_items')).json();
+  const kindName={rule:'积分规则',reward:'奖品',student:'学生（含积分/兑换记录）',snapshot:'名单覆盖快照'};
+  document.getElementById('deletedList').innerHTML=list.length
+    ? '<table><tr><th>删除时间</th><th>类型</th><th>名称</th><th>操作</th></tr>'+list.map(d=>`<tr><td>${d.deleted_at}</td><td>${kindName[d.kind]||d.kind}</td><td>${esc(d.name)}</td><td><button onclick="restoreDeleted(${d.id},'${d.kind}')">恢复</button></td></tr>`).join('')+'</table>'
+    : '<div style="color:#888">回收站为空（删除的规则、奖品、学生或覆盖前的名单会显示在这里）</div>';
+}
+async function restoreDeleted(id,kind){
+  if(kind==='snapshot' && !confirm('恢复该快照会用删除前的名单覆盖当前名单及积分/兑换记录，确定恢复？'))return;
+  await apiFetch('/api/deleted_items/'+id+'/restore',{method:'POST'});
+  loadDeleted();loadStudents();loadRules();loadRewards();loadLogs();loadRedemptions();
+  alert('已恢复 ✓');
 }
 async function loadLogs(){
   const logs=await (await apiFetch('/api/logs?limit=100')).json();
   document.getElementById('logList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>操作人</th><th>项目</th><th>分值</th><th>备注</th><th>操作</th></tr>'+logs.map(l=>`<tr><td>${l.created_at}</td><td>${l.student_name}</td><td>${esc(l.operator)||'-'}</td><td>${l.rule_name}</td><td>${l.delta>0?'+':''}${l.delta}</td><td>${l.note}</td><td>${l.undone?'已撤销':'<button onclick="undoLog('+l.id+')">撤销</button>'}</td></tr>`).join('')+'</table>';
 }
-async function undoLog(id){await apiFetch('/api/logs/'+id+'/undo',{method:'POST'});loadLogs();loadStudents();}
+async function undoLog(id){
+  if(!confirm('确定撤销这笔积分变动？学生积分将自动回滚。'))return;
+  await apiFetch('/api/logs/'+id+'/undo',{method:'POST'});
+  loadLogs();loadStudents();
+  alert('已撤销，该笔积分已自动回滚。');
+}
 async function loadRedemptions(){
   const list=await (await apiFetch('/api/redemptions')).json();
   document.getElementById('redeemList').innerHTML='<table><tr><th>时间</th><th>学生</th><th>奖品</th><th>扣分</th><th>使用日期</th><th>到期日</th><th>状态</th><th>操作</th></tr>'+list.map(r=>{
@@ -367,6 +395,6 @@ async function changePwd(){
   if(r.ok){tip.textContent='密码已修改 ✓';document.getElementById('oldPwd').value='';document.getElementById('newPwd').value='';setTimeout(()=>tip.textContent='',2500);}
   else{tip.textContent='当前密码错误';}
 }
-function loadAll(){ loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadRedemptions(); }
+function loadAll(){ loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions(); }
 boot();
 </script><!--NAV_JS--><script src="/static/site_qr.js"></script></body></html>

@@ -309,6 +309,59 @@ fn rank_title(points: i32) -> String {
     format!("{} {}", icon, title)
 }
 
+/// 将表内容导出为 JSON 数组（按列名），用于回收站完整快照
+fn dump_table(conn: &rusqlite::Connection, table: &str) -> Vec<serde_json::Value> {
+    let Ok(mut stmt) = conn.prepare(&format!("SELECT * FROM {}", table)) else { return vec![]; };
+    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let Ok(rows) = stmt.query_map([], |r| {
+        let mut obj = serde_json::Map::new();
+        for (i, c) in cols.iter().enumerate() {
+            let v = match r.get_ref(i)? {
+                rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+                rusqlite::types::ValueRef::Integer(x) => serde_json::Value::from(x),
+                rusqlite::types::ValueRef::Real(x) => serde_json::Value::from(x),
+                rusqlite::types::ValueRef::Text(t) => serde_json::Value::from(String::from_utf8_lossy(t).to_string()),
+                rusqlite::types::ValueRef::Blob(_) => serde_json::Value::Null,
+            };
+            obj.insert(c.clone(), v);
+        }
+        Ok(serde_json::Value::Object(obj))
+    }) else { return vec![]; };
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+/// 按列名把一行 JSON 写回表
+fn insert_json_row(conn: &rusqlite::Connection, table: &str, row: &serde_json::Value, skip_id: bool) -> Result<(), rusqlite::Error> {
+    let stmt = conn.prepare(&format!("SELECT * FROM {} LIMIT 0", table))?;
+    let cols: Vec<String> = stmt.column_names().iter()
+        .map(|s| s.to_string())
+        .filter(|c| !(skip_id && c.as_str() == "id"))
+        .collect();
+    drop(stmt);
+    if cols.is_empty() { return Ok(()); }
+    let sql = format!("INSERT INTO {} ({}) VALUES ({})", table, cols.join(","), vec!["?"; cols.len()].join(","));
+    let vals: Vec<rusqlite::types::Value> = cols.iter().map(|c| match row.get(c) {
+        None | Some(serde_json::Value::Null) => rusqlite::types::Value::Null,
+        Some(serde_json::Value::Bool(b)) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+        Some(serde_json::Value::Number(n)) => n.as_i64().map(rusqlite::types::Value::Integer)
+            .or_else(|| n.as_f64().map(rusqlite::types::Value::Real))
+            .unwrap_or(rusqlite::types::Value::Null),
+        Some(serde_json::Value::String(s)) => rusqlite::types::Value::Text(s.clone()),
+        _ => rusqlite::types::Value::Null,
+    }).collect();
+    conn.execute(&sql, rusqlite::params_from_iter(vals))?;
+    Ok(())
+}
+
+/// 从 JSON 快照恢复整张表（先清空再写入）
+fn restore_table(conn: &rusqlite::Connection, table: &str, rows: &[serde_json::Value]) -> Result<(), rusqlite::Error> {
+    conn.execute(&format!("DELETE FROM {}", table), [])?;
+    for row in rows {
+        insert_json_row(conn, table, row, false)?;
+    }
+    Ok(())
+}
+
 fn init_db() -> Connection {
     let conn = Connection::open("class_points.db").expect("open db");
     conn.execute_batch(
@@ -368,6 +421,16 @@ fn init_db() -> Connection {
          CREATE TABLE IF NOT EXISTS settings (
              key TEXT PRIMARY KEY,
              value TEXT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS deleted_items (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             kind TEXT NOT NULL,
+             item_id INTEGER NOT NULL,
+             name TEXT NOT NULL,
+             payload TEXT NOT NULL,
+             deleted_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+             restored INTEGER NOT NULL DEFAULT 0
          );",
     )
     .expect("schema");
@@ -807,6 +870,17 @@ async fn api_delete_student(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<Student>>, StatusCode> {
     let mut conn = state.db.lock().unwrap();
+    // 先将被删学生及其积分/兑换记录完整存入回收站，便于一键恢复
+    if let Some(stu) = dump_table(&conn, "students").into_iter().find(|v| v["id"].as_i64() == Some(id)) {
+        let sid = stu["id"].as_i64().unwrap_or(id);
+        let logs: Vec<serde_json::Value> = dump_table(&conn, "point_logs")
+            .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
+        let reds: Vec<serde_json::Value> = dump_table(&conn, "redemptions")
+            .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
+        let name = stu["name"].as_str().unwrap_or("").to_string();
+        let payload = serde_json::json!({"id": sid, "name": name, "student": stu, "point_logs": logs, "redemptions": reds}).to_string();
+        archive_deleted(&conn, "student", sid, &name, &payload);
+    }
     // 用事务保证关联记录一起清理
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.execute("DELETE FROM point_logs WHERE student_id=?1", params![id])
@@ -856,9 +930,24 @@ async fn api_import_students(
     }
 
     let mut conn = state.db.lock().unwrap();
+    let replace = req.replace.unwrap_or(false);
+    if replace {
+        // 覆盖模式：先把删除前的整班名单与记录存入回收站，再清空
+        let students = dump_table(&conn, "students");
+        let logs = dump_table(&conn, "point_logs");
+        let reds = dump_table(&conn, "redemptions");
+        if !students.is_empty() || !logs.is_empty() || !reds.is_empty() {
+            let label = format!("覆盖前名单快照（{} 名学生）", students.len());
+            let payload = serde_json::json!({
+                "students": students,
+                "point_logs": logs,
+                "redemptions": reds
+            }).to_string();
+            archive_deleted(&conn, "snapshot", 0, &label, &payload);
+        }
+    }
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if req.replace.unwrap_or(false) {
-        // 覆盖模式：清空名单及其关联记录
+    if replace {
         tx.execute("DELETE FROM point_logs", [])
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         tx.execute("DELETE FROM redemptions", [])
@@ -976,10 +1065,128 @@ async fn api_add_rule(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// 将被删除的规则/奖品完整存入回收站，便于一键恢复
+fn archive_deleted(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    item_id: i64,
+    name: &str,
+    payload: &str,
+) {
+    let _ = conn.execute(
+        "INSERT INTO deleted_items (kind,item_id,name,payload) VALUES (?1,?2,?3,?4)",
+        params![kind, item_id, name, payload],
+    );
+}
+
 async fn api_delete_rule(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
     let conn = state.db.lock().unwrap();
-    conn.execute("DELETE FROM point_rules WHERE id=?1", params![id]).ok();
+    let row: Option<(String, i32, String)> = conn
+        .query_row("SELECT name,delta,category FROM point_rules WHERE id=?1", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok();
+    if let Some((name, delta, category)) = row {
+        let payload = serde_json::json!({"id": id, "name": name, "delta": delta, "category": category}).to_string();
+        archive_deleted(&conn, "rule", id, &name, &payload);
+        conn.execute("DELETE FROM point_rules WHERE id=?1", params![id]).ok();
+    }
     StatusCode::OK
+}
+
+async fn api_deleted_items(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id,kind,item_id,name,payload,deleted_at FROM deleted_items WHERE restored=0 ORDER BY id DESC LIMIT 100")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "item_id": r.get::<_, i64>(2)?,
+                "name": r.get::<_, String>(3)?,
+                "payload": r.get::<_, String>(4)?,
+                "deleted_at": r.get::<_, String>(5)?
+            }))
+        })
+        .unwrap();
+    Json(rows.filter_map(|r| r.ok()).collect())
+}
+
+async fn api_restore_deleted_item(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let row: Option<(String, String)> = conn
+        .query_row("SELECT kind,payload FROM deleted_items WHERE id=?1 AND restored=0", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .ok();
+    let (kind, payload) = row.ok_or(StatusCode::NOT_FOUND)?;
+    let v: serde_json::Value = serde_json::from_str(&payload).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let ok: Result<usize, rusqlite::Error> = (|| {
+    if kind == "rule" {
+        let name = v["name"].as_str().unwrap_or("").to_string();
+        let delta = v["delta"].as_i64().unwrap_or(1) as i32;
+        let category = v["category"].as_str().unwrap_or("课堂").to_string();
+        let orig_id = v["id"].as_i64().unwrap_or(0);
+        conn.execute(
+            "INSERT INTO point_rules (id,name,delta,category) VALUES (?1,?2,?3,?4)",
+            params![orig_id, name, delta, category],
+        )
+        .or_else(|_| conn.execute("INSERT INTO point_rules (name,delta,category) VALUES (?1,?2,?3)", params![name, delta, category]))
+    } else if kind == "reward" {
+        let name = v["name"].as_str().unwrap_or("").to_string();
+        let cost = v["cost"].as_i64().unwrap_or(0) as i32;
+        let stock = v["stock"].as_i64().unwrap_or(-1) as i32;
+        let valid_days = v["valid_days"].as_i64().unwrap_or(7) as i32;
+        let orig_id = v["id"].as_i64().unwrap_or(0);
+        conn.execute(
+            "INSERT INTO rewards (id,name,cost,stock,valid_days) VALUES (?1,?2,?3,?4,?5)",
+            params![orig_id, name, cost, stock, valid_days],
+        )
+        .or_else(|_| conn.execute("INSERT INTO rewards (name,cost,stock,valid_days) VALUES (?1,?2,?3,?4)", params![name, cost, stock, valid_days]))
+    } else if kind == "student" {
+        let stu = v["student"].as_object().ok_or(rusqlite::Error::InvalidQuery)?;
+        let stu_val = serde_json::Value::Object(stu.clone());
+        let orig_id = v["id"].as_i64().unwrap_or(0);
+        let occupied: i64 = conn
+            .query_row("SELECT COUNT(*) FROM students WHERE id=?1", params![orig_id], |r| r.get(0))
+            .unwrap_or(0);
+        let target_id = if occupied == 0 {
+            insert_json_row(&conn, "students", &stu_val, false)?;
+            orig_id
+        } else {
+            insert_json_row(&conn, "students", &stu_val, true)?;
+            conn.last_insert_rowid()
+        };
+        for tbl in ["point_logs", "redemptions"] {
+            if let Some(arr) = v[tbl].as_array() {
+                for item in arr {
+                    let mut obj = item.as_object().ok_or(rusqlite::Error::InvalidQuery)?.clone();
+                    obj.insert("student_id".into(), serde_json::Value::from(target_id));
+                    insert_json_row(&conn, tbl, &serde_json::Value::Object(obj), true)?;
+                }
+            }
+        }
+        Ok(0)
+    } else if kind == "snapshot" {
+        restore_table(&conn, "students", v["students"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
+        restore_table(&conn, "point_logs", v["point_logs"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
+        restore_table(&conn, "redemptions", v["redemptions"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
+        Ok(0)
+    } else {
+        Err(rusqlite::Error::InvalidQuery)
+    }
+    })();
+    if ok.is_err() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    conn.execute("UPDATE deleted_items SET restored=1 WHERE id=?1", params![id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn api_logs(
@@ -1103,6 +1310,17 @@ async fn api_update_reward_valid_days(
 
 async fn api_delete_reward(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
     let conn = state.db.lock().unwrap();
+    let row: Option<(String, i32, i32, i32)> = conn
+        .query_row("SELECT name,cost,stock,valid_days FROM rewards WHERE id=?1", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .ok();
+    let (name, cost, stock, valid_days) = match row {
+        Some(v) => v,
+        None => return StatusCode::NOT_FOUND,
+    };
+    let payload = serde_json::json!({"id": id, "name": name, "cost": cost, "stock": stock, "valid_days": valid_days}).to_string();
+    archive_deleted(&conn, "reward", id, &name, &payload);
     match conn.execute("DELETE FROM rewards WHERE id=?1", params![id]) {
         Ok(0) => StatusCode::NOT_FOUND,
         Ok(_) => StatusCode::OK,
@@ -1927,6 +2145,8 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/batch_add", post(api_batch_add))
         .route("/api/rules", get(api_rules).post(api_add_rule))
         .route("/api/rules/:id", axum::routing::delete(api_delete_rule))
+        .route("/api/deleted_items", get(api_deleted_items))
+        .route("/api/deleted_items/:id/restore", post(api_restore_deleted_item))
         .route("/api/logs", get(api_logs))
         .route("/api/logs/:id/undo", post(api_undo_log))
         .route("/api/rewards", get(api_rewards).post(api_add_reward))
