@@ -482,9 +482,9 @@ fn render_page(template: &str, active: &str) -> Html<String> {
     }
     nav.push_str("</nav>");
     Html(template
-        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=3\">")
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=4\">")
         .replace("<!--NAV-->", &nav)
-        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=3\"></script>"))
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=4\"></script>"))
 }
 
 async fn display_page() -> Html<String> {

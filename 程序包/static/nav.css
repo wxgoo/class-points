@@ -73,6 +73,7 @@ body[data-theme="rocket"]{
 /* 页面主体跟随主题 */
 body[data-theme]{background:var(--skin-bg);transition:background .6s}
 body[data-theme] .card,body[data-theme] .panel{border-color:var(--skin-border);box-shadow:0 8px 0 var(--skin-shadow),0 14px 28px rgba(0,0,0,.08)}
+body[data-theme] .card.top1,body[data-theme] .card.legend{border-color:#ffd700;box-shadow:0 8px 0 #f4c300,0 14px 30px rgba(255,215,0,.35)}
 body[data-theme] h2,body[data-theme] header,body[data-theme] .cover h1{color:var(--skin-title)}
 body[data-theme] .tab.active{background:var(--skin-accent);color:#fff;border-color:var(--skin-accent)}
 body[data-theme] .add,body[data-theme] .dl,body[data-theme] .k,body[data-theme] .step .num{background:var(--skin-accent)}
