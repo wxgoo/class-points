@@ -42,6 +42,17 @@
   .deco.d2{right:4%;top:32%;animation-delay:-3s}
   .deco.d3{left:7%;bottom:10%;animation-delay:-5s}
   @keyframes drift{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-16px) rotate(10deg)}}
+  /* 排序条与荣誉榜 */
+  .sort-bar{display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap;margin:-6px 0 10px;font-size:14px;color:#7d6f96}
+  .sort-bar select{padding:6px 12px;border-radius:999px;border:2px solid #ffd6e0;background:#fff;color:#5a3d7a;font-family:inherit;font-size:14px;font-weight:bold;outline:none;cursor:pointer}
+  .honor-filters{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  .honor-chip{padding:6px 14px;border-radius:999px;background:#fff;border:2px solid #ffd6e0;font-size:13px;cursor:pointer;color:#5a3d7a;font-weight:bold;font-family:inherit}
+  .honor-chip.active{background:#ffd166;border-color:#ffb703;color:#7a4a00}
+  .honor-badges{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin-top:8px}
+  .badge-chip{display:inline-block;font-size:11px;font-weight:bold;padding:2px 7px;border-radius:999px;background:#fff3cd;border:1px solid #ffd166;color:#7a4a00}
+  .badge-chip.grad{background:#e6f7ff;border-color:#6ec6ff;color:#0b5e8a}
+  .grad-tag{display:inline-block;background:linear-gradient(90deg,#ffb703,#ff6b9d);color:#fff;border-radius:999px;padding:2px 12px;font-size:12px;font-weight:bold;margin-top:5px}
+  .honor-summary{text-align:center;font-size:13px;color:#8a7aa0;margin-bottom:10px}
   /* 点卡片课堂加分/扣分弹窗 */
   .qs-mask{position:fixed;inset:0;z-index:9000;display:none;align-items:center;justify-content:center;background:rgba(40,28,60,.55);padding:16px}
   .qs-box{background:#fff;border-radius:22px;border:4px solid var(--skin-border,#ffd6e0);box-shadow:0 18px 50px rgba(0,0,0,.25);max-width:860px;width:100%;max-height:88vh;overflow:auto;padding:18px 22px;font-family:"Microsoft YaHei",sans-serif;color:#3a2d4d}
@@ -82,6 +93,17 @@
   <div class="tab active" data-tab="total" onclick="switchTab('total')">个人总榜</div>
   <div class="tab" data-tab="group" onclick="switchTab('group')">小组均分</div>
   <div class="tab" data-tab="progress" onclick="switchTab('progress')">本周进步</div>
+  <div class="tab" data-tab="honor" onclick="switchTab('honor')">🏅 荣誉榜</div>
+</div>
+<div class="sort-bar" id="sortBar">
+  <span>排序方式：</span>
+  <select id="sortBy" onchange="refresh()" title="按不同维度排序展示">
+    <option value="points">积分 / 本周进步 从高到低</option>
+    <option value="name">姓名 A→Z</option>
+    <option value="no">学号</option>
+    <option value="level">等级（徽章）从高到低</option>
+    <option value="progress">成长进度从高到低</option>
+  </select>
 </div>
 <div style="text-align:center;font-size:13px;color:#9b8db0;margin:-10px 0 8px">💡 点击学生卡片即可课堂加分 / 扣分（无需密码；锁屏时需先解锁）</div>
 <div id="content"></div>
@@ -113,9 +135,32 @@
 <script>
 let tab='total';
 let lastLevels={};
+let honorData=null, honorFilter='all', honorLoadedAt=0;
 function switchTab(t){tab=t;document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('active',e.dataset.tab===t));refresh();}
+function sortStudents(list,valOf){
+  const sortBy=document.getElementById('sortBy').value;
+  const arr=[...list];
+  if(sortBy==='name') return arr.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-Hans-CN'));
+  if(sortBy==='no') return arr.sort((a,b)=>String(a.student_no||'').localeCompare(String(b.student_no||''),'zh-Hans-CN',{numeric:true}));
+  if(sortBy==='level') return arr.sort((a,b)=>b.pet.level-a.pet.level || b.points-a.points);
+  if(sortBy==='progress') return arr.sort((a,b)=>{
+    const pa=a.pet.level>=8?2+a.pet.progress:a.pet.progress, pb=b.pet.level>=8?2+b.pet.progress:b.pet.progress;
+    return pb-pa || b.points-a.points;
+  });
+  return arr.sort((a,b)=>valOf(b)-valOf(a));
+}
 async function refresh(){
   try{
+    if(tab==='honor'){
+      document.getElementById('sortBar').style.display='none';
+      if(!honorData || Date.now()-honorLoadedAt>5000){
+        honorData=await (await fetch('/api/honor',{cache:'no-store'})).json();
+        honorLoadedAt=Date.now();
+      }
+      renderHonor();
+      return;
+    }
+    document.getElementById('sortBar').style.display='flex';
     const [stuRes,gainRes]=await Promise.all([fetch('/api/students'),fetch('/api/week_gain')]);
     const students=await stuRes.json();
     const weekGain=await gainRes.json();
@@ -129,7 +174,7 @@ async function refresh(){
       lastLevels[s.id]=s.pet.level;
     });
     if(tab==='total'){
-      const sorted=[...students].sort((a,b)=>b.points-a.points);
+      const sorted=sortStudents(students,s=>s.points);
       render(sorted.map((s,i)=>card(s,i+1,s.points)));
     }else if(tab==='group'){
       const map={};
@@ -137,11 +182,51 @@ async function refresh(){
       const groups=Object.entries(map).map(([g,arr])=>({group:g,avg:arr.reduce((a,b)=>a+b,0)/arr.length})).sort((a,b)=>b.avg-a.avg);
       document.getElementById('content').innerHTML='<div class="grid">'+groups.map((g,i)=>`<div class="card"><div class="name">${g.group}</div><div class="points">${g.avg.toFixed(1)}</div><div class="rank">第 ${i+1} 名</div></div>`).join('')+'</div>';
     }else{
-      const sorted=[...students].sort((a,b)=>(weekGain[b.id]||0)-(weekGain[a.id]||0));
+      const sorted=sortStudents(students,s=>weekGain[s.id]||0);
       render(sorted.map((s,i)=>card(s,i+1,weekGain[s.id]||0)));
     }
   }catch(e){console.error(e);}
 }
+function renderHonor(){
+  const defs=honorData.badges||[];
+  const all=honorData.students||[];
+  const grad=all.filter(s=>s.graduated);
+  let list=all;
+  if(honorFilter==='graduate') list=grad;
+  else if(honorFilter!=='all') list=all.filter(s=>(s.badges||[]).some(b=>b.key===honorFilter));
+  list=[...list].sort((a,b)=>b.points-a.points);
+  const chips=[`<button class="honor-chip ${honorFilter==='all'?'active':''}" onclick="setHonorFilter('all')">全部 ${all.length}</button>`,
+    `<button class="honor-chip ${honorFilter==='graduate'?'active':''}" onclick="setHonorFilter('graduate')">🎓 毕业墙 ${grad.length}</button>`]
+    .concat(defs.map(d=>{
+      const n=all.filter(s=>(s.badges||[]).some(b=>b.key===d.key)).length;
+      return `<button class="honor-chip ${honorFilter===d.key?'active':''}" title="${d.desc}" onclick="setHonorFilter('${d.key}')">${d.emoji} ${d.name} ${n}</button>`;
+    })).join('');
+  const cards=list.map(s=>{
+    const bs=(s.badges||[]).map(b=>`<span class="badge-chip ${b.key==='graduate'?'grad':''}" title="${b.desc} · ${b.awarded_at}">${b.emoji} ${b.name}</span>`).join('');
+    const pct=Math.round((s.progress||0)*100);
+    return `<div class="card" onclick="openQuickScore(${s.id})" title="点击课堂加分 / 扣分">
+      <img class="avatar" src="${s.avatar_url}" onerror="this.src='/static/avatars/default.png'">
+      <div class="name">${s.name}</div>
+      <div class="no">学号 ${s.student_no} · ${s.group_name}</div>
+      <div class="points">${s.points}</div>
+      <div class="pet-box">
+        <div class="pet-wrap">${s.pet_svg}</div>
+        <div class="pet-name">${s.pet_name||'我的宠物'} Lv.${s.level}</div>
+        <div class="progress"><div class="progress-bar" style="width:${s.level>=8?100:pct}%"></div></div>
+      </div>
+      ${s.graduated?`<div class="grad-tag">🎓 毕业徽章 · ${String(s.graduated_at||'').slice(0,10)}</div>`:''}
+      <div class="honor-badges">${bs||'<span class="honor-sub" style="font-size:12px;color:#9b8db0">继续加油，徽章等你点亮</span>'}</div>
+      <div class="badge">${s.rank_title}</div>
+    </div>`;
+  });
+  const totalBadges=all.reduce((a,s)=>a+(s.badges||[]).length,0);
+  document.getElementById('content').innerHTML=
+    `<div class="honor-filters">${chips}</div>
+     <div class="honor-summary">🏅 共 ${all.length} 位同学 · 已颁发 ${totalBadges} 枚徽章 · 🎓 已毕业 ${grad.length} 人</div>
+     <div class="grid">${cards.join('')||'<div style="grid-column:1/-1;color:#9b8db0;text-align:center;padding:24px">这一栏还没有同学达成，继续加油！</div>'}</div>`;
+  fitGrid();
+}
+function setHonorFilter(f){honorFilter=f;renderHonor();}
 function card(s,rank,val){
   const p=s.pet;
   const pct=Math.round(p.progress*100);
@@ -154,7 +239,7 @@ function card(s,rank,val){
       <div class="pet-wrap">${p.svg}</div>
       <div class="pet-name">${p.pet_name||'我的宠物'} Lv.${p.level}</div>
       <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
-      <div class="pet-next">距下一级 ${Math.max(0,p.next_threshold - s.points)} 分</div>
+      <div class="pet-next">${p.level>=8?'🎓 已满级 · 毕业徽章':'距下一级 '+Math.max(0,p.next_threshold - s.points)+' 分'}</div>
     </div>
     <div class="meta">总分 ${s.points} · 可用 ${s.available_points}</div>
     <div class="badge">${s.rank_title}</div>
@@ -174,7 +259,10 @@ function fitGrid(){
   const navH=document.getElementById('cartoonNav').offsetHeight;
   const headerH=document.querySelector('header').offsetHeight;
   const tabsH=document.querySelector('.tabs').offsetHeight;
-  const avail=window.innerHeight-navH-headerH-tabsH-16;
+  const sortBar=document.getElementById('sortBar');
+  const sortH=(sortBar && sortBar.style.display!=='none')?sortBar.offsetHeight:0;
+  const extraH=(document.querySelector('.honor-filters')?.offsetHeight||0)+(document.querySelector('.honor-summary')?.offsetHeight||0);
+  const avail=window.innerHeight-navH-headerH-tabsH-sortH-extraH-16;
   const natural=grid.scrollHeight;
   if(natural<=avail) return;
   const scale=Math.max(0.4,avail/natural);
@@ -189,6 +277,8 @@ async function loadClassName(){
 }
 loadClassName();setInterval(loadClassName,10000);
 refresh();setInterval(refresh,2000);
+// 深链：/display#honor 直接打开荣誉榜
+if(location.hash==='#honor'){ switchTab('honor'); }
 
 // ---------- 点卡片课堂加分 / 扣分 ----------
 let qsStudent=null, qsRules=[], qsCat='全部';

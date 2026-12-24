@@ -21,7 +21,10 @@
   input[type=text]{padding:8px;border-radius:999px;border:2px solid #d9c9f0;width:70%;outline:none}
   .pet-wrap{width:120px;height:120px;margin:0 auto}
   .pet-wrap svg{width:100%;height:100%}
-  .pet-choices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+  .pet-choices{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px;max-height:300px;overflow:auto;padding:4px}
+  .pet-cats{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+  .pet-cat{padding:4px 10px;border-radius:999px;border:2px solid #eadff5;background:#fff;font-size:12px;cursor:pointer;color:#5a3d7a;font-family:inherit}
+  .pet-cat.active{background:#ffd166;border-color:#ffb703;color:#7a4a00;font-weight:bold}
   .pet-choice{padding:8px;border-radius:14px;background:#f7f2ff;cursor:pointer;border:2px solid #e6dcf5}
   .pet-choice.selected{outline:3px solid #ff6b9d;background:#fff0f5}
   .pet-choice .mini{width:56px;height:56px;margin:0 auto}
@@ -44,7 +47,8 @@
   <div style="margin-top:12px;padding:12px;background:#f7f2ff;border-radius:16px;border:2px dashed #d9c9f0">
     <div class="pet-wrap" id="petCurrent">{{PET_SVG}}</div>
     <div style="color:#ff6b9d;font-weight:bold" id="petLabel">Lv.{{PET_LEVEL}} {{PET_NAME}}</div>
-    <div style="margin-top:10px;font-size:14px;color:#666">选择我的宠物</div>
+    <div style="margin-top:10px;font-size:14px;color:#666">选择我的宠物（共 <span id="petTotal">…</span> 种，按分类挑选）</div>
+    <div class="pet-cats" id="petCats"></div>
     <div class="pet-choices" id="petChoices"></div>
     <div style="margin-top:8px">
       <input type="text" id="petName" placeholder="给宠物起个名字" value="{{PET_NAME_RAW}}">
@@ -98,12 +102,22 @@ async function redeem(rid){
   document.getElementById('redeemMsg').textContent=res.ok?'兑换成功':(d.error||'失败');
   await refreshMe();await loadRewards();
 }
+let petData=null, petCat='全部';
 async function loadPetChoices(){
-  const data=await (await fetch('/api/pet_options')).json();
-  document.getElementById('petChoices').innerHTML=data.pets.map(p=>`
-    <div class="pet-choice" data-type="${p.type}" onclick="choosePet('${p.type}')">
+  if(!petData) petData=await (await fetch('/api/pet_options')).json();
+  const total=petData.total||petData.pets.length;
+  document.getElementById('petTotal').textContent=total;
+  const cats=['全部'].concat(petData.categories||[]);
+  document.getElementById('petCats').innerHTML=cats.map(c=>
+    `<button type="button" class="pet-cat ${c===petCat?'active':''}" onclick="petCat='${c}';renderPetChoices()">${c}</button>`).join('');
+  renderPetChoices();
+}
+function renderPetChoices(){
+  const list=petData.pets.filter(p=>petCat==='全部'||p.category===petCat);
+  document.getElementById('petChoices').innerHTML=list.map(p=>`
+    <div class="pet-choice" data-type="${p.type}" onclick="choosePet('${p.type}')" title="${p.category}">
       <div class="mini">${p.preview}</div>
-      <div class="label">${p.name}</div>
+      <div class="label">${p.emoji||''} ${p.name}</div>
     </div>`).join('');
   highlightPetChoice();
 }

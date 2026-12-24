@@ -10,6 +10,37 @@ h2{color:#ff6b9d;margin:0}
 .search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:3px solid #fff;border-radius:20px;padding:10px 14px;box-shadow:0 6px 0 rgba(0,0,0,.06);margin-bottom:14px}
 .search input{padding:8px 14px;border:2px solid #d9c9f0;border-radius:999px;font-size:15px;outline:none;font-family:inherit;min-width:220px}
 .search button{border:none;border-radius:999px;padding:8px 16px;background:#ff8fab;color:#fff;font-weight:bold;font-family:inherit;font-size:14px;cursor:pointer;box-shadow:0 3px 0 #e06c8a}
+.search select{padding:7px 12px;border:2px solid #d9c9f0;border-radius:999px;font-family:inherit;font-size:13px;color:#5a3d7a;font-weight:bold;outline:none;background:#fff;cursor:pointer}
+/* 学生卡片上的宠物与领养入口 */
+.pet-row{display:flex;align-items:center;gap:8px;background:linear-gradient(180deg,#f7f2ff,#fff);border:2px dashed #d9c9f0;border-radius:14px;padding:6px 8px;cursor:pointer;transition:.15s}
+.pet-row:hover{border-color:#ff9eb5;background:#fff7fb}
+.pet-mini{width:44px;height:44px;flex-shrink:0}
+.pet-mini svg{width:100%;height:100%}
+.pet-info{flex:1;min-width:0;text-align:left}
+.pet-title{font-size:13px;font-weight:bold;color:#5a3d7a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pet-title b{color:#ff6b9d}
+.pet-bar{height:6px;background:#eee5f7;border-radius:999px;overflow:hidden;margin:3px 0}
+.pet-bar div{height:100%;background:linear-gradient(90deg,#6ec6ff,#ffd166);border-radius:999px}
+.pet-sub{font-size:11px;color:#9b8db0}
+.adopt-btn{border:2px solid #ffd166;background:#fff8e1;color:#7a4a00;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:bold;cursor:pointer;font-family:inherit;white-space:nowrap;flex-shrink:0}
+.adopt-btn:hover{background:#ffe58a}
+/* 领养弹窗 */
+.dlg.adopt-dlg{max-width:780px;width:100%;text-align:center;padding:20px 22px}
+.adopt-current{display:flex;align-items:center;gap:14px;justify-content:center;background:#f7f2ff;border:2px solid #e6dcf5;border-radius:16px;padding:10px 14px;margin-bottom:10px;text-align:left;font-size:13px;color:#5a3d7a;line-height:1.6}
+.adopt-current .adopt-preview{width:86px;height:86px;flex-shrink:0}
+.adopt-current svg{width:100%;height:100%}
+.adopt-cats{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-bottom:8px}
+.acat{padding:4px 12px;border-radius:999px;border:2px solid #eadff5;background:#fff;font-size:12px;cursor:pointer;color:#5a3d7a;font-weight:bold;font-family:inherit}
+.acat.active{background:#ffd166;border-color:#ffb703;color:#7a4a00}
+.adopt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(94px,1fr));gap:8px;max-height:42vh;overflow:auto;padding:4px;margin-bottom:10px;border-top:1px dashed #eee;padding-top:10px}
+.pet-opt{background:#f7f2ff;border:3px solid #e6dcf5;border-radius:14px;padding:6px 4px;cursor:pointer;transition:.12s}
+.pet-opt:hover{border-color:#ffb6c9;transform:translateY(-2px)}
+.pet-opt.sel{border-color:#ff6b9d;background:#fff0f5;box-shadow:0 0 0 3px rgba(255,107,157,.15)}
+.pet-opt svg{width:64px;height:64px;display:block;margin:0 auto}
+.pet-opt span{display:block;font-size:12px;color:#5a3d7a;font-weight:bold;margin-top:2px}
+.adopt-foot{display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
+.adopt-foot input{padding:8px 14px;border:2px solid #d9c9f0;border-radius:999px;font-family:inherit;font-size:13px;outline:none;min-width:230px}
+.adopt-foot button{border:none;border-radius:999px;padding:9px 22px;background:#ff8fab;color:#fff;font-weight:bold;font-family:inherit;font-size:14px;cursor:pointer;box-shadow:0 3px 0 #e06c8a}
 .remind{background:#fff3cd;border:3px solid #ffc107;border-radius:18px;padding:10px 16px;margin-bottom:14px;color:#8a4b00;font-size:14px;line-height:1.7;box-shadow:0 5px 0 rgba(0,0,0,.06)}
 .remind b{color:#d62828}
 .panel-title{font-size:17px;font-weight:bold;color:#5a3d7a;margin:0 0 10px}
@@ -74,13 +105,22 @@ h2{color:#ff6b9d;margin:0}
 
   <div class="search">
     <input id="kw" type="text" placeholder="搜索学生姓名 / 学号 / 分组" oninput="renderStudents()">
+    <select id="sortBy" onchange="renderStudents()" title="排序方式">
+      <option value="default">默认顺序</option>
+      <option value="name">姓名 A→Z</option>
+      <option value="no">学号</option>
+      <option value="points">总积分从高到低</option>
+      <option value="available">可用积分从高到低</option>
+      <option value="level">等级（徽章）从高到低</option>
+      <option value="progress">成长进度从高到低</option>
+    </select>
     <button onclick="loadAll()">🔄 刷新</button>
     <span class="sub" id="summary"></span>
   </div>
 
   <div class="remind" id="remindBar" style="display:none"></div>
 
-  <div class="panel-title">学生积分、头像与已兑换奖品（点击头像即可更换）</div>
+  <div class="panel-title">学生积分、头像、宠物与已兑换奖品（点头像换头像，点宠物卡领养/换宠物）</div>
   <div class="grid" id="grid"></div>
 
   <div class="panel-title" style="margin-top:24px">可兑换礼物一览（在管理后台「奖品管理」中增删；兑换按钮在每位学生卡片下方）</div>
@@ -98,6 +138,20 @@ h2{color:#ff6b9d;margin:0}
     </div>
   </div>
 </div>
+<div id="adoptDlg" class="mask" style="display:none">
+  <div class="dlg adopt-dlg">
+    <button class="close" type="button" onclick="closeAdopt()">&times;</button>
+    <h3>🐾 领养宠物 / 更换宠物</h3>
+    <div class="who" id="adoptWho"></div>
+    <div class="adopt-current" id="adoptCurrent"></div>
+    <div class="adopt-cats" id="adoptCats"></div>
+    <div class="adopt-grid" id="adoptGrid"></div>
+    <div class="adopt-foot">
+      <input type="text" id="adoptName" placeholder="给宠物起个昵称（可选，最多 16 字）" maxlength="16">
+      <button type="button" onclick="confirmAdopt()">✓ 确认领养</button>
+    </div>
+  </div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -111,6 +165,7 @@ const PRESETS=[
   {url:'/static/avatars/default.png',label:'默认'}
 ];
 let students=[], rewards=[], active=[], avatarStudent=null;
+let petCatalog=null, adoptStudent=null, adoptType='', adoptCat='全部';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function todayLocal(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 let toastTimer=null;
@@ -127,6 +182,7 @@ async function loadAll(){
     fetch('/api/redemptions/active',{cache:'no-store'}).then(x=>x.json())
   ]);
   students=s; rewards=r; active=a;
+  try{ await ensureCatalog(); }catch(e){}
   renderReminders(); renderRewards(); renderStudents();
 }
 function couponBadge(c){
@@ -161,6 +217,13 @@ function renderRewards(){
 function renderStudents(){
   const kw=document.getElementById('kw').value.trim().toLowerCase();
   const list=students.filter(s=>!kw||s.name.toLowerCase().includes(kw)||(s.student_no||'').toLowerCase().includes(kw)||(s.group_name||'').includes(kw));
+  const sortBy=document.getElementById('sortBy')?document.getElementById('sortBy').value:'default';
+  if(sortBy==='name') list.sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-Hans-CN'));
+  else if(sortBy==='no') list.sort((a,b)=>String(a.student_no||'').localeCompare(String(b.student_no||''),'zh-Hans-CN',{numeric:true}));
+  else if(sortBy==='points') list.sort((a,b)=>b.points-a.points || b.available_points-a.available_points);
+  else if(sortBy==='available') list.sort((a,b)=>b.available_points-a.available_points || b.points-a.points);
+  else if(sortBy==='level') list.sort((a,b)=>b.pet.level-a.pet.level || b.points-a.points);
+  else if(sortBy==='progress') list.sort((a,b)=>(b.pet.level>=8?2+b.pet.progress:b.pet.progress)-(a.pet.level>=8?2+a.pet.progress:a.pet.progress) || b.points-a.points);
   const total=students.reduce((a,s)=>a+(s.points||0),0);
   document.getElementById('summary').textContent=`共 ${students.length} 人，累计 ${total} 分${kw?'，筛选 '+list.length+' 人':''}；有效奖品券 ${active.length} 张`;
   const grid=document.getElementById('grid');
@@ -196,6 +259,15 @@ function renderStudents(){
           <div class="stu-meta">${esc(s.student_no||'')} ${esc(s.group_name||'')}</div>
           <div class="pts">${s.available_points}<small>可用积分 / 总 ${s.points}</small></div>
         </div>
+      </div>
+      <div class="pet-row" onclick="openAdopt(${s.id})" title="点击领养 / 更换宠物">
+        <div class="pet-mini">${s.pet.svg}</div>
+        <div class="pet-info">
+          <div class="pet-title">${esc(s.pet.pet_name || petTypeName(s.pet.pet_type))} <b>Lv.${s.pet.level}</b></div>
+          <div class="pet-bar"><div style="width:${Math.round((s.pet.progress||0)*100)}%"></div></div>
+          <div class="pet-sub">${s.pet.level>=8?'🎓 已满级':'距下一级 '+Math.max(0,s.pet.next_threshold-s.points)+' 分'} · ${esc(petTypeName(s.pet.pet_type))}</div>
+        </div>
+        <button class="adopt-btn" type="button" onclick="event.stopPropagation();openAdopt(${s.id})">🐾 领养</button>
       </div>
       <div class="coupons">${couponHtml}</div>
       <div class="gifts">${btns||'<span class="sub">暂无可兑换礼物</span>'}</div>
@@ -234,7 +306,55 @@ function openAvatarDlg(sid){
 }
 function closeAvatarDlg(){document.getElementById('avatarDlg').style.display='none';avatarStudent=null;}
 document.getElementById('avatarDlg').addEventListener('click',e=>{if(e.target.id==='avatarDlg')closeAvatarDlg();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&avatarStudent)closeAvatarDlg();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&avatarStudent)closeAvatarDlg();if(e.key==='Escape'&&adoptStudent)closeAdopt();});
+
+// ---------- 宠物图鉴与领养弹窗 ----------
+async function ensureCatalog(){
+  if(petCatalog)return petCatalog;
+  petCatalog=await (await fetch('/api/pet_options')).json();
+  return petCatalog;
+}
+function petTypeName(t){
+  if(petCatalog){const p=petCatalog.pets.find(x=>x.type===t); if(p)return p.name;}
+  return '宠物';
+}
+async function openAdopt(sid){
+  const s=students.find(x=>x.id===sid); if(!s)return;
+  await ensureCatalog();
+  adoptStudent=s; adoptType=s.pet.pet_type||'cat'; adoptCat='全部';
+  document.getElementById('adoptDlg').style.display='flex';
+  document.getElementById('adoptName').value=s.pet.pet_name||'';
+  renderAdopt();
+}
+function closeAdopt(){ document.getElementById('adoptDlg').style.display='none'; adoptStudent=null; }
+function renderAdopt(){
+  const s=adoptStudent; if(!s||!petCatalog)return;
+  document.getElementById('adoptWho').textContent='为 '+s.name+' 选择宠物伙伴（图鉴共 '+(petCatalog.total||petCatalog.pets.length)+' 种，积分越高成长阶段越高）';
+  let cur=petCatalog.pets.find(p=>p.type===adoptType)||petCatalog.pets[0];
+  const pct=Math.round((s.pet.progress||0)*100);
+  document.getElementById('adoptCurrent').innerHTML=
+    `<div class="adopt-preview">${cur.adult||cur.preview}</div>
+     <div><b>${cur.emoji||''} ${cur.name}</b> · ${cur.category}<br>
+     <span>当前等级 Lv.${s.pet.level}，成长进度 ${pct}%（${s.points} 分）</span><br>
+     <span>Lv.1 蛋 → Lv.2-3 幼年 → Lv.4-5 少年 → Lv.6-8 成年 / 满级毕业</span></div>`;
+  const cats=['全部'].concat(petCatalog.categories||[]);
+  document.getElementById('adoptCats').innerHTML=cats.map(c=>
+    `<button type="button" class="acat ${c===adoptCat?'active':''}" onclick="adoptCat='${c}';renderAdopt()">${c}</button>`).join('');
+  const list=petCatalog.pets.filter(p=>adoptCat==='全部'||p.category===adoptCat);
+  document.getElementById('adoptGrid').innerHTML=list.map(p=>
+    `<div class="pet-opt ${p.type===adoptType?'sel':''}" onclick="adoptType='${p.type}';renderAdopt()" title="${p.category} · ${p.name}">
+      ${p.preview}<span>${p.emoji||''} ${p.name}</span>
+    </div>`).join('');
+}
+async function confirmAdopt(){
+  if(!adoptStudent)return;
+  const s=adoptStudent;
+  const pet_name=document.getElementById('adoptName').value.trim();
+  const res=await fetch('/api/students/'+s.id+'/pet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pet_type:adoptType,pet_name})});
+  if(res.ok){ toast('✓ '+s.name+' 已领养「'+petTypeName(adoptType)+'」'); closeAdopt(); await loadAll(); }
+  else toast('✗ 领养失败，请重试');
+}
+document.getElementById('adoptDlg').addEventListener('click',e=>{if(e.target.id==='adoptDlg')closeAdopt();});
 async function pickPreset(url){
   if(!avatarStudent)return;
   const sid=avatarStudent.id, name=avatarStudent.name;
@@ -252,4 +372,6 @@ async function uploadAvatar(){
   else toast('✗ 上传失败');
 }
 loadAll();
+// 深链：/redeem#adopt-<学生id> 直接打开该学生的领养弹窗
+(function(){ const m=location.hash.match(/^#adopt-(\d+)$/); if(m) setTimeout(()=>openAdopt(+m[1]),400); })();
 </script><!--NAV_JS--><script src="/static/site_qr.js"></script></body></html>

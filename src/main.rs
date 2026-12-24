@@ -35,6 +35,8 @@ use windows_service::{
 #[path = "port_config.rs"]
 mod port_config;
 mod upgrade;
+mod pets;
+mod badges;
 
 #[derive(Clone)]
 struct AppState {
@@ -214,10 +216,40 @@ struct AdminPasswordModeReq {
 #[derive(Serialize)]
 struct SettingsResp {
     class_name: String,
+    level_thresholds: Vec<i32>,
+    default_thresholds: Vec<i32>,
 }
 
 /// 管理后台默认密码（首次启动写入 settings，之后以数据库中的为准）
 const DEFAULT_ADMIN_PASSWORD: &str = "1234";
+
+/// 宠物成长阶段阈值（Lv.1~Lv.8 起始积分），可在管理后台修改
+pub const DEFAULT_LEVEL_THRESHOLDS: [i32; 8] = [0, 10, 30, 60, 100, 150, 200, 300];
+
+fn parse_thresholds(raw: &str) -> Option<[i32; 8]> {
+    let mut out = [0i32; 8];
+    let parts: Vec<&str> = raw.split(',').map(|s| s.trim()).collect();
+    if parts.len() != 8 {
+        return None;
+    }
+    for (i, p) in parts.iter().enumerate() {
+        out[i] = p.parse::<i32>().ok()?;
+    }
+    if out[0] != 0 {
+        return None;
+    }
+    for i in 1..8 {
+        if out[i] <= out[i - 1] || out[i] > 1_000_000 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// 读取当前成长阈值（数据异常时回退默认值）
+pub fn level_thresholds(conn: &Connection) -> [i32; 8] {
+    parse_thresholds(&get_setting(conn, "level_thresholds", "")).unwrap_or(DEFAULT_LEVEL_THRESHOLDS)
+}
 
 /// 从请求里取出管理员会话 token：只认 X-Admin-Token 头
 /// （不写 cookie / 不读 cookie，避免浏览器记住登录）
@@ -291,8 +323,9 @@ async fn admin_auth_middleware(
             path.as_str(),
             "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules"
                 | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
-                | "/api/site_url" | "/api/upgrade/check"
+                | "/api/site_url" | "/api/upgrade/check" | "/api/honor"
         ))
+        || (method == Method::GET && path.starts_with("/api/export/"))
         || (method == Method::GET && path == "/api/redemptions/active")
         || (method == Method::POST && matches!(
             path.as_str(),
@@ -485,6 +518,14 @@ fn init_db() -> Connection {
              value TEXT NOT NULL
          );
 
+         CREATE TABLE IF NOT EXISTS student_badges (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             student_id INTEGER NOT NULL,
+             badge_key TEXT NOT NULL,
+             awarded_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+             UNIQUE(student_id, badge_key)
+         );
+
          CREATE TABLE IF NOT EXISTS deleted_items (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              kind TEXT NOT NULL,
@@ -598,10 +639,13 @@ fn init_db() -> Connection {
             .unwrap();
         }
     }
+    // 历史学生补发荣誉徽章（幂等）
+    badges::sync_all(&conn);
     conn
 }
 
 fn query_students(conn: &Connection) -> Vec<Student> {
+    let th = level_thresholds(conn);
     let mut stmt = conn
         .prepare("SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students ORDER BY id")
         .unwrap();
@@ -619,7 +663,7 @@ fn query_students(conn: &Connection) -> Vec<Student> {
                 available_points: r.get(5)?,
                 avatar_url: r.get(6)?,
                 rank_title: rank_title(points),
-                pet: pet_info(points, &pet_type, &pet_name),
+                pet: pet_info(points, &pet_type, &pet_name, &th),
             })
         })
         .unwrap();
@@ -711,6 +755,7 @@ async fn display_page() -> Html<String> {
 
 async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<String> {
     let conn = state.db.lock().unwrap();
+    let th = level_thresholds(&conn);
     let s: Option<Student> = conn
         .query_row(
             "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
@@ -728,7 +773,7 @@ async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<S
                     available_points: r.get(5)?,
                     avatar_url: r.get(6)?,
                     rank_title: rank_title(points),
-                    pet: pet_info(points, &pet_type, &pet_name),
+                    pet: pet_info(points, &pet_type, &pet_name, &th),
                 })
             },
         )
@@ -1006,6 +1051,7 @@ async fn api_backup_export(
     let conn = state.db.lock().unwrap();
     for table in [
         "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
+        "student_badges",
     ] {
         data.insert(table.into(), serde_json::json!(dump_table(&conn, table)));
     }
@@ -1035,6 +1081,7 @@ async fn api_backup_import(
     let mut conn = state.db.lock().unwrap();
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut counts = serde_json::Map::new();
+    // 兼容旧备份：没有 student_badges 表数据时保留现有徽章
     for table in [
         "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
     ] {
@@ -1057,7 +1104,15 @@ async fn api_backup_import(
         }
         counts.insert(table.into(), serde_json::json!(n));
     }
+    // 若备份包含徽章记录则原样恢复，否则清空后按当前数据重新颁发
+    let _ = tx.execute("DELETE FROM student_badges", []);
+    if let Some(rows) = req.get("student_badges").and_then(|v| v.as_array()) {
+        for row in rows {
+            let _ = insert_json_row(&tx, "student_badges", row, false);
+        }
+    }
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_all(&conn);
     Ok(Json(serde_json::json!({ "ok": true, "counts": counts })))
 }
 
@@ -1129,7 +1184,42 @@ async fn api_get_settings(State(state): State<AppState>) -> Json<SettingsResp> {
     let conn = state.db.lock().unwrap();
     Json(SettingsResp {
         class_name: get_setting(&conn, "class_name", "班级积分"),
+        level_thresholds: level_thresholds(&conn).to_vec(),
+        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
     })
+}
+
+#[derive(Deserialize)]
+struct LevelThresholdsReq {
+    thresholds: Vec<i32>,
+}
+
+/// 修改成长阶段阈值：必须 8 个、Lv.1 为 0、严格递增
+async fn api_set_level_thresholds(
+    State(state): State<AppState>,
+    Json(req): Json<LevelThresholdsReq>,
+) -> Result<Json<SettingsResp>, StatusCode> {
+    if req.thresholds.len() != 8 || req.thresholds[0] != 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    for i in 1..8 {
+        if req.thresholds[i] <= req.thresholds[i - 1] || req.thresholds[i] > 1_000_000 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    let raw = req.thresholds.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('level_thresholds',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![raw],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_all(&conn);
+    Ok(Json(SettingsResp {
+        class_name: get_setting(&conn, "class_name", "班级积分"),
+        level_thresholds: level_thresholds(&conn).to_vec(),
+        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
+    }))
 }
 
 async fn api_set_class_name(
@@ -1146,7 +1236,11 @@ async fn api_set_class_name(
         params![name],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(SettingsResp { class_name: name }))
+    Ok(Json(SettingsResp {
+        class_name: name,
+        level_thresholds: level_thresholds(&conn).to_vec(),
+        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
+    }))
 }
 
 // ---------- 学生增删改 ----------
@@ -1195,32 +1289,87 @@ async fn api_update_student(
     Ok(Json(query_students(&conn)))
 }
 
-async fn api_delete_student(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-) -> Result<Json<Vec<Student>>, StatusCode> {
-    let mut conn = state.db.lock().unwrap();
-    // 先将被删学生及其积分/兑换记录完整存入回收站，便于一键恢复
-    if let Some(stu) = dump_table(&conn, "students").into_iter().find(|v| v["id"].as_i64() == Some(id)) {
+/// 删除单个学生：先完整存入回收站（学生 + 积分记录 + 兑换记录），再清理关联表
+fn delete_student_inner(conn: &mut Connection, id: i64) -> Result<(), StatusCode> {
+    if let Some(stu) = dump_table(conn, "students").into_iter().find(|v| v["id"].as_i64() == Some(id)) {
         let sid = stu["id"].as_i64().unwrap_or(id);
-        let logs: Vec<serde_json::Value> = dump_table(&conn, "point_logs")
+        let logs: Vec<serde_json::Value> = dump_table(conn, "point_logs")
             .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
-        let reds: Vec<serde_json::Value> = dump_table(&conn, "redemptions")
+        let reds: Vec<serde_json::Value> = dump_table(conn, "redemptions")
             .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
         let name = stu["name"].as_str().unwrap_or("").to_string();
         let payload = serde_json::json!({"id": sid, "name": name, "student": stu, "point_logs": logs, "redemptions": reds}).to_string();
-        archive_deleted(&conn, "student", sid, &name, &payload);
+        archive_deleted(conn, "student", sid, &name, &payload);
     }
-    // 用事务保证关联记录一起清理
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.execute("DELETE FROM point_logs WHERE student_id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.execute("DELETE FROM redemptions WHERE student_id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.execute("DELETE FROM student_badges WHERE student_id=?1", params![id]).ok();
     tx.execute("DELETE FROM students WHERE id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+async fn api_delete_student(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Student>>, StatusCode> {
+    let mut conn = state.db.lock().unwrap();
+    delete_student_inner(&mut conn, id)?;
     Ok(Json(query_students(&conn)))
+}
+
+#[derive(Deserialize)]
+struct BatchStudentsReq {
+    ids: Vec<i64>,
+    action: String,
+    value: Option<String>,
+}
+
+/// 名单批量操作：批量改分组 / 批量换宠物 / 批量删除（进回收站）
+async fn api_batch_students(
+    State(state): State<AppState>,
+    Json(req): Json<BatchStudentsReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if req.ids.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut conn = state.db.lock().unwrap();
+    let mut n = 0usize;
+    match req.action.as_str() {
+        "group" => {
+            let val = req.value.unwrap_or_default();
+            let g = if val.trim().is_empty() { "未分组" } else { val.trim() };
+            for id in &req.ids {
+                if conn.execute("UPDATE students SET group_name=?1 WHERE id=?2", params![g, id]).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        "pet" => {
+            let t = req.value.unwrap_or_default();
+            if !pets::exists(&t) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            for id in &req.ids {
+                if conn.execute("UPDATE students SET pet_type=?1 WHERE id=?2", params![t, id]).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        "delete" => {
+            for id in &req.ids {
+                if delete_student_inner(&mut conn, *id).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        _ => return Err(StatusCode::BAD_REQUEST),
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "count": n })))
 }
 
 /// 粘贴批量导入：支持 CSV（逗号）或 TSV（Excel 复制的 Tab），每行"姓名,学号,分组"。
@@ -1284,6 +1433,8 @@ async fn api_import_students(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         tx.execute("DELETE FROM students", [])
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tx.execute("DELETE FROM student_badges", [])
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     for (name, no, group) in &parsed {
         tx.execute(
@@ -1294,6 +1445,7 @@ async fn api_import_students(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_all(&conn);
     Ok(Json(query_students(&conn)))
 }
 
@@ -1316,6 +1468,8 @@ async fn api_add_points(
         params![req.delta, id],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_student(&conn, id);
+    let th = level_thresholds(&conn);
     let s = conn
         .query_row(
             "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
@@ -1333,7 +1487,7 @@ async fn api_add_points(
                     available_points: r.get(5)?,
                     avatar_url: r.get(6)?,
                     rank_title: rank_title(points),
-                    pet: pet_info(points, &pet_type, &pet_name),
+                    pet: pet_info(points, &pet_type, &pet_name, &th),
                 })
             },
         )
@@ -1361,6 +1515,7 @@ async fn api_batch_add(
         )
         .ok();
     }
+    badges::sync_all(&conn);
     Ok(Json(serde_json::json!({ "ok": true, "count": req.student_ids.len() })))
 }
 
@@ -1506,6 +1661,7 @@ async fn api_restore_deleted_item(
         restore_table(&conn, "students", v["students"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
         restore_table(&conn, "point_logs", v["point_logs"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
         restore_table(&conn, "redemptions", v["redemptions"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
+        let _ = conn.execute("DELETE FROM student_badges", []);
         Ok(0)
     } else {
         Err(rusqlite::Error::InvalidQuery)
@@ -1516,7 +1672,61 @@ async fn api_restore_deleted_item(
     }
     conn.execute("UPDATE deleted_items SET restored=1 WHERE id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_all(&conn);
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// 按条件查询积分变动记录（列表与大屏/后台侧滑抽屉共用；导出 CSV 时 limit 取大值）
+fn query_logs(conn: &Connection, q: &HashMap<String, String>) -> Vec<PointLog> {
+    let mut sql = String::from(
+        "SELECT l.id,l.student_id,s.name,l.rule_name,l.delta,l.note,l.operator,l.created_at,l.undone
+         FROM point_logs l LEFT JOIN students s ON l.student_id=s.id WHERE 1=1",
+    );
+    let mut args: Vec<String> = Vec::new();
+    if let Some(sid) = q.get("student_id").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if sid.parse::<i64>().is_ok() {
+            sql.push_str(" AND l.student_id = ?");
+            args.push(sid.to_string());
+        }
+    }
+    match q.get("kind").map(|s| s.as_str()) {
+        Some("plus") => sql.push_str(" AND l.delta > 0"),
+        Some("minus") => sql.push_str(" AND l.delta < 0"),
+        Some("undone") => sql.push_str(" AND l.undone = 1"),
+        _ => {}
+    }
+    if let Some(kw) = q.get("q").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        sql.push_str(" AND (l.rule_name LIKE ? OR s.name LIKE ? OR l.operator LIKE ? OR l.note LIKE ?)");
+        let like = format!("%{}%", kw);
+        for _ in 0..4 {
+            args.push(like.clone());
+        }
+    }
+    if let Some(from) = q.get("from").map(|s| s.trim()).filter(|s| !s.is_empty() && is_valid_date(s)) {
+        sql.push_str(" AND l.created_at >= ?");
+        args.push(from.to_string());
+    }
+    if let Some(to) = q.get("to").map(|s| s.trim()).filter(|s| !s.is_empty() && is_valid_date(s)) {
+        sql.push_str(" AND l.created_at <= ?");
+        args.push(format!("{} 23:59:59", to));
+    }
+    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(100).clamp(1, 20000);
+    sql.push_str(&format!(" ORDER BY l.id DESC LIMIT {}", limit));
+    let Ok(mut stmt) = conn.prepare(&sql) else { return vec![]; };
+    let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+        Ok(PointLog {
+            id: r.get(0)?,
+            student_id: r.get(1)?,
+            student_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            rule_name: r.get(3)?,
+            delta: r.get(4)?,
+            note: r.get(5)?,
+            operator: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            created_at: r.get(7)?,
+            undone: r.get(8)?,
+        })
+    }) else { return vec![]; };
+    rows.filter_map(|r| r.ok()).collect()
 }
 
 async fn api_logs(
@@ -1524,30 +1734,136 @@ async fn api_logs(
     State(state): State<AppState>,
 ) -> Json<Vec<PointLog>> {
     let conn = state.db.lock().unwrap();
-    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(100);
-    let mut stmt = conn
-        .prepare(
-            "SELECT l.id,l.student_id,s.name,l.rule_name,l.delta,l.note,l.operator,l.created_at,l.undone
-             FROM point_logs l LEFT JOIN students s ON l.student_id=s.id
-             ORDER BY l.id DESC LIMIT ?1",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map(params![limit], |r| {
-            Ok(PointLog {
-                id: r.get(0)?,
-                student_id: r.get(1)?,
-                student_name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                rule_name: r.get(3)?,
-                delta: r.get(4)?,
-                note: r.get(5)?,
-                operator: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                created_at: r.get(7)?,
-                undone: r.get(8)?,
+    Json(query_logs(&conn, &q))
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn csv_response(prefix: &str, body: String) -> Response {
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M").to_string();
+    (
+        [
+            ("content-type", "text/csv; charset=utf-8".to_string()),
+            ("content-disposition", format!("attachment; filename=\"{}_{}.csv\"", prefix, ts)),
+        ],
+        body.into_bytes(),
+    )
+        .into_response()
+}
+
+/// 导出积分变动记录 CSV（Excel 可直接打开；支持与列表相同的筛选参数）
+async fn api_export_logs_csv(
+    Query(mut q): Query<HashMap<String, String>>,
+    State(state): State<AppState>,
+) -> Response {
+    q.insert("limit".into(), "20000".into());
+    let conn = state.db.lock().unwrap();
+    let logs = query_logs(&conn, &q);
+    let mut out = String::from("\u{feff}时间,学生,操作人,项目,分值,备注,状态\r\n");
+    for l in logs {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\r\n",
+            csv_cell(&l.created_at),
+            csv_cell(&l.student_name),
+            csv_cell(&l.operator),
+            csv_cell(&l.rule_name),
+            l.delta,
+            csv_cell(&l.note),
+            if l.undone == 1 { "已撤销" } else { "有效" }
+        ));
+    }
+    csv_response("jifen_jilu", out)
+}
+
+/// 导出学生名单与积分汇总 CSV
+async fn api_export_students_csv(State(state): State<AppState>) -> Response {
+    let conn = state.db.lock().unwrap();
+    let students = query_students(&conn);
+    let badges = badges::for_students(&conn);
+    let mut out = String::from("\u{feff}姓名,学号,分组,总积分,可用积分,宠物,等级,称号,徽章,是否毕业\r\n");
+    for s in students {
+        let bs = badges.get(&s.id).cloned().unwrap_or_default();
+        let names = bs
+            .iter()
+            .filter_map(|b| b["name"].as_str().map(|n| n.to_string()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let graduated = bs.iter().any(|b| b["key"] == "graduate");
+        let pet = if s.pet.pet_name.is_empty() {
+            pets::name_of(&s.pet.pet_type).to_string()
+        } else {
+            format!("{}（{}）", s.pet.pet_name, pets::name_of(&s.pet.pet_type))
+        };
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\r\n",
+            csv_cell(&s.name),
+            csv_cell(&s.student_no),
+            csv_cell(&s.group_name),
+            s.points,
+            s.available_points,
+            csv_cell(&pet),
+            format!("Lv.{}", s.pet.level),
+            csv_cell(&s.rank_title),
+            csv_cell(&names),
+            if graduated { "是" } else { "否" }
+        ));
+    }
+    csv_response("xuesheng_mingdan", out)
+}
+
+/// 荣誉榜：学生徽章、等级与毕业状态
+async fn api_honor(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    let th = level_thresholds(&conn);
+    let students = query_students(&conn);
+    let badge_map = badges::for_students(&conn);
+    let list: Vec<serde_json::Value> = students
+        .into_iter()
+        .map(|s| {
+            let bs = badge_map.get(&s.id).cloned().unwrap_or_default();
+            let graduated = bs.iter().any(|b| b["key"] == "graduate");
+            let grad_at = bs
+                .iter()
+                .find(|b| b["key"] == "graduate")
+                .and_then(|b| b["awarded_at"].as_str())
+                .unwrap_or("")
+                .to_string();
+            serde_json::json!({
+                "id": s.id,
+                "name": s.name,
+                "student_no": s.student_no,
+                "group_name": s.group_name,
+                "points": s.points,
+                "available_points": s.available_points,
+                "avatar_url": s.avatar_url,
+                "rank_title": s.rank_title,
+                "pet_type": s.pet.pet_type,
+                "pet_name": s.pet.pet_name,
+                "pet_svg": s.pet.svg,
+                "level": s.pet.level,
+                "progress": s.pet.progress,
+                "next_threshold": s.pet.next_threshold,
+                "badges": bs,
+                "graduated": graduated,
+                "graduated_at": grad_at
             })
         })
-        .unwrap();
-    Json(rows.filter_map(|r| r.ok()).collect())
+        .collect();
+    let defs: Vec<serde_json::Value> = badges::BADGES
+        .iter()
+        .map(|b| serde_json::json!({ "key": b.key, "name": b.name, "emoji": b.emoji, "desc": b.desc }))
+        .collect();
+    Json(serde_json::json!({
+        "students": list,
+        "badges": defs,
+        "thresholds": th.to_vec()
+    }))
 }
 
 /// 大屏「本周进步」用：只返回近 7 天每名学生的积分变化汇总，不暴露明细
@@ -1712,6 +2028,7 @@ async fn api_redeem(
     if stock > 0 {
         conn.execute("UPDATE rewards SET stock = stock - 1 WHERE id=?1", params![req.reward_id]).ok();
     }
+    badges::sync_student(&conn, req.student_id);
     Ok(Json(serde_json::json!({ "ok": true, "expire_date": expire_date })))
 }
 
@@ -1942,29 +2259,41 @@ async fn api_update_pet(
 ) -> StatusCode {
     let conn = state.db.lock().unwrap();
     if let Some(t) = req.pet_type {
+        if !pets::exists(&t) {
+            return StatusCode::BAD_REQUEST;
+        }
         conn.execute("UPDATE students SET pet_type=?1 WHERE id=?2", params![t, id]).ok();
     }
     if let Some(n) = req.pet_name {
-        conn.execute("UPDATE students SET pet_name=?1 WHERE id=?2", params![n, id]).ok();
+        let name: String = n.trim().chars().take(16).collect();
+        conn.execute("UPDATE students SET pet_name=?1 WHERE id=?2", params![name, id]).ok();
     }
     StatusCode::OK
 }
 
 async fn api_pet_options() -> Json<serde_json::Value> {
-    let types = [
-        ("cat", "猫咪"), ("dog", "小狗"), ("dino", "恐龙"),
-        ("unicorn", "独角兽"), ("penguin", "企鹅"), ("panda", "熊猫"),
-    ];
     let mut list = Vec::new();
-    for (k, name) in types {
+    let mut cats: Vec<&str> = Vec::new();
+    for p in pets::all() {
+        if !cats.contains(&p.category) {
+            cats.push(p.category);
+        }
         list.push(serde_json::json!({
-            "type": k,
-            "name": name,
-            "preview": pet_svg(k, 1),
-            "adult": pet_svg(k, 3),
+            "type": p.key,
+            "name": p.name,
+            "category": p.category,
+            "emoji": p.emoji,
+            "preview": pet_svg(p.key, 1),
+            "teen": pet_svg(p.key, 2),
+            "adult": pet_svg(p.key, 3),
         }));
     }
-    Json(serde_json::json!({ "pets": list }))
+    Json(serde_json::json!({
+        "pets": list,
+        "categories": cats,
+        "total": list.len(),
+        "stages": ["蛋", "幼年", "少年", "成年"]
+    }))
 }
 
 async fn api_upload_avatar(
@@ -2017,20 +2346,19 @@ async fn api_set_avatar_preset(
 }
 
 fn pet_svg(pet_type: &str, stage: i32) -> String {
-    let body = match (pet_type, stage) {
-        ("cat", 0) => CAT_EGG, ("cat", 1) => CAT_BABY, ("cat", 2) => CAT_TEEN, ("cat", _) => CAT_ADULT,
-        ("dog", 0) => DOG_EGG, ("dog", 1) => DOG_BABY, ("dog", 2) => DOG_TEEN, ("dog", _) => DOG_ADULT,
-        ("dino", 0) => DINO_EGG, ("dino", 1) => DINO_BABY, ("dino", 2) => DINO_TEEN, ("dino", _) => DINO_ADULT,
-        ("unicorn", 0) => UNI_EGG, ("unicorn", 1) => UNI_BABY, ("unicorn", 2) => UNI_TEEN, ("unicorn", _) => UNI_ADULT,
-        ("penguin", 0) => PENGUIN_EGG, ("penguin", 1) => PENGUIN_BABY, ("penguin", 2) => PENGUIN_TEEN, ("penguin", _) => PENGUIN_ADULT,
-        ("panda", 0) => PANDA_EGG, ("panda", 1) => PANDA_BABY, ("panda", 2) => PANDA_TEEN, ("panda", _) => PANDA_ADULT,
-        _ => CAT_EGG,
+    let body = match pet_type {
+        "cat" => match stage { 0 => CAT_EGG, 1 => CAT_BABY, 2 => CAT_TEEN, _ => CAT_ADULT },
+        "dog" => match stage { 0 => DOG_EGG, 1 => DOG_BABY, 2 => DOG_TEEN, _ => DOG_ADULT },
+        "dino" => match stage { 0 => DINO_EGG, 1 => DINO_BABY, 2 => DINO_TEEN, _ => DINO_ADULT },
+        "unicorn" => match stage { 0 => UNI_EGG, 1 => UNI_BABY, 2 => UNI_TEEN, _ => UNI_ADULT },
+        "penguin" => match stage { 0 => PENGUIN_EGG, 1 => PENGUIN_BABY, 2 => PENGUIN_TEEN, _ => PENGUIN_ADULT },
+        "panda" => match stage { 0 => PANDA_EGG, 1 => PANDA_BABY, 2 => PANDA_TEEN, _ => PANDA_ADULT },
+        _ => return pets::svg(pet_type, stage),
     };
     format!(r##"<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" class="pet-svg">{}</svg>"##, body)
 }
 
-fn pet_info(points: i32, pet_type: &str, pet_name: &str) -> PetInfo {
-    let thresholds = [0, 10, 30, 60, 100, 150, 200, 300];
+fn pet_info(points: i32, pet_type: &str, pet_name: &str, thresholds: &[i32; 8]) -> PetInfo {
     let mut level = 1;
     for (i, &t) in thresholds.iter().enumerate() {
         if points >= t { level = (i + 1) as i32; }
@@ -2041,9 +2369,15 @@ fn pet_info(points: i32, pet_type: &str, pet_name: &str) -> PetInfo {
         4..=5 => 2,
         _ => 3,
     };
-    let next_threshold = thresholds.get(level as usize).copied().unwrap_or(300);
+    let next_threshold = if (level as usize) >= thresholds.len() {
+        thresholds[thresholds.len() - 1]
+    } else {
+        thresholds[level as usize]
+    };
     let cur_base = thresholds.get((level - 1) as usize).copied().unwrap_or(0);
-    let progress = if next_threshold > cur_base {
+    let progress = if (level as usize) >= thresholds.len() {
+        1.0
+    } else if next_threshold > cur_base {
         ((points - cur_base) as f32 / (next_threshold - cur_base) as f32).clamp(0.0, 1.0)
     } else { 1.0 };
 
@@ -2477,6 +2811,11 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))
         .route("/api/settings", get(api_get_settings))
         .route("/api/settings/class_name", post(api_set_class_name))
+        .route("/api/settings/level_thresholds", post(api_set_level_thresholds))
+        .route("/api/honor", get(api_honor))
+        .route("/api/export/logs.csv", get(api_export_logs_csv))
+        .route("/api/export/students.csv", get(api_export_students_csv))
+        .route("/api/students/batch", post(api_batch_students))
         .route("/api/students/:id/add", post(api_add_points))
         .route("/api/students/:id/avatar", post(api_upload_avatar))
         .route("/api/students/:id/avatar/preset", post(api_set_avatar_preset))
