@@ -42,6 +42,8 @@ struct AppState {
     base_url: String,
     /// 已登录管理员的会话 token（内存中，服务重启后需重新登录）
     admin_sessions: Arc<Mutex<HashSet<String>>>,
+    /// 锁屏解锁后签发的会话 token（与管理员权限隔离，仅用于放行写操作）
+    lock_sessions: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -228,6 +230,14 @@ fn is_authed(state: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
+/// 校验锁屏解锁令牌（与管理员会话分离）
+fn lock_authed(state: &AppState, headers: &HeaderMap) -> bool {
+    match headers.get("x-lock-token").and_then(|v| v.to_str().ok()) {
+        Some(t) => state.lock_sessions.lock().unwrap().contains(t),
+        None => false,
+    }
+}
+
 /// 生成一个随机会话 token（无需加密强度，局域网内防误入即可）
 fn new_session_token() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -250,6 +260,9 @@ async fn admin_auth_middleware(
     let public = path == "/api/admin/login"
         || path == "/api/admin/status"
         || path == "/api/admin/reset_password"
+        || path == "/api/lock/status"
+        || path == "/api/lock"
+        || path == "/api/lock/verify"
         // 所有页面本身公开（页面内的写操作接口已单独鉴权；管理后台页面有登录遮罩）
         || method == Method::GET && (path == "/"
             || path == "/display" || path == "/admin" || path == "/report"
@@ -271,7 +284,33 @@ async fn admin_auth_middleware(
             || path.ends_with("/use_date") || path.ends_with("/use")))
         || method == Method::OPTIONS;
 
-    if public || is_authed(&state, &headers) {
+    // 锁屏期间：除登录 / 重置 / 解锁接口和只读页面外，所有写操作需管理员或解锁令牌
+    let lock_exempt = path == "/api/admin/login"
+        || path == "/api/admin/reset_password"
+        || path == "/api/lock/status"
+        || path == "/api/lock"
+        || path == "/api/lock/verify";
+    let screen_locked = {
+        let conn = state.db.lock().unwrap();
+        get_setting(&conn, "screen_locked", "0") == "1"
+    };
+    // 大屏「点卡片加分」允许用解锁令牌（仍需先解锁或输管理密码，学生无法随意加分）
+    let quick_score = method == Method::POST
+        && path.starts_with("/api/students/")
+        && path.ends_with("/add");
+    let unlocked = lock_authed(&state, &headers);
+
+    if screen_locked
+        && !lock_exempt
+        && method != Method::GET
+        && method != Method::OPTIONS
+        && !is_authed(&state, &headers)
+        && !(unlocked && quick_score)
+    {
+        return StatusCode::LOCKED.into_response();
+    }
+
+    if public || is_authed(&state, &headers) || (quick_score && unlocked) {
         next.run(req).await
     } else {
         StatusCode::UNAUTHORIZED.into_response()
@@ -575,6 +614,7 @@ fn render_page(template: &str, active: &str) -> Html<String> {
         ("#theme", "🎨", "换皮肤", Some("randomTheme()")),
         ("/manual", "📖", "使用手册", None),
         ("/admin", "⚙️", "管理后台", None),
+        ("#lock", "🔒", "锁屏", Some("showLock()")),
     ];
     let mut nav = String::from("<nav class=\"cartoon-nav\" id=\"cartoonNav\" data-theme=\"lollipop\">\n");
     for (href, emoji, label, onclick) in items {
@@ -626,10 +666,21 @@ fn render_page(template: &str, active: &str) -> Html<String> {
          </div></div>",
         upgrade::APP_VERSION
     ));
+    nav.push_str(
+        "<div class=\"lock-mask\" id=\"lockMask\">\
+         <div class=\"lock-box\">\
+         <div class=\"lock-icon\">🔒</div>\
+         <div class=\"donate-title\">已锁屏</div>\
+         <div class=\"donate-desc\">为防止学生误操作，已锁定当前页面。请输入锁屏密码、安全码或管理密码解锁。</div>\
+         <input type=\"password\" id=\"lockPwd\" placeholder=\"请输入解锁密码\" autocomplete=\"off\">\
+         <div class=\"lock-msg\" id=\"lockMsg\"></div>\
+         <button class=\"upgrade-btn primary\" type=\"button\" onclick=\"doUnlock()\">解锁</button>\
+         </div></div>"
+    );
     Html(template
-        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=6\">")
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=7\">")
         .replace("<!--NAV-->", &nav)
-        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=6\"></script>"))
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=7\"></script>"))
 }
 
 async fn display_page() -> Html<String> {
@@ -800,6 +851,159 @@ async fn site_qr_png(State(state): State<AppState>) -> Response {
 /// 站点局域网地址（供弹窗展示与复制，与二维码内容一致）
 async fn site_url(State(state): State<AppState>) -> String {
     state.base_url.clone()
+}
+
+// ---------- 锁屏保护（借鉴班级宠物园，防学生误操作） ----------
+#[derive(Deserialize)]
+struct LockVerifyReq {
+    password: String,
+}
+#[derive(Deserialize)]
+struct LockSettingsReq {
+    lock_password: String,
+    safety_code: String,
+}
+
+async fn api_lock_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    let locked = get_setting(&conn, "screen_locked", "0") == "1";
+    Json(serde_json::json!({ "locked": locked }))
+}
+
+/// 一键锁屏：清空解锁会话并落盘，服务重启后仍保持锁屏
+async fn api_lock_screen(State(state): State<AppState>) -> Json<serde_json::Value> {
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO settings (key,value) VALUES ('screen_locked','1') ON CONFLICT(key) DO UPDATE SET value='1'",
+            [],
+        );
+    }
+    state.lock_sessions.lock().unwrap().clear();
+    Json(serde_json::json!({ "ok": true, "locked": true }))
+}
+
+/// 解锁：锁屏密码、安全码或管理密码任一正确即可；签发与管理员权限隔离的解锁令牌
+async fn api_lock_verify(
+    State(state): State<AppState>,
+    Json(req): Json<LockVerifyReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let lock_pwd = get_setting(&conn, "lock_password", DEFAULT_ADMIN_PASSWORD);
+    let safety_code = get_setting(&conn, "safety_code", "");
+    let admin_pwd = get_setting(&conn, "admin_password", DEFAULT_ADMIN_PASSWORD);
+    drop(conn);
+    let p = req.password.trim();
+    let ok = (!p.is_empty())
+        && (p == lock_pwd
+            || (!safety_code.is_empty() && p == safety_code)
+            || p == admin_pwd);
+    if !ok {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let _ = state.db.lock().unwrap().execute(
+        "INSERT INTO settings (key,value) VALUES ('screen_locked','0') ON CONFLICT(key) DO UPDATE SET value='0'",
+        [],
+    );
+    let token = new_session_token();
+    state.lock_sessions.lock().unwrap().insert(token.clone());
+    Ok(Json(serde_json::json!({ "ok": true, "token": token })))
+}
+
+/// 管理后台设置独立锁屏密码与安全码
+async fn api_lock_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LockSettingsReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !is_authed(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let lock_pwd = req.lock_password.trim();
+    if lock_pwd.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    for (k, v) in [("lock_password", lock_pwd), ("safety_code", req.safety_code.trim())] {
+        conn.execute(
+            "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![k, v],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---------- 整库备份与恢复 ----------
+async fn api_backup_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    if !is_authed(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut data = serde_json::Map::new();
+    data.insert("format".into(), serde_json::json!("classpoints_backup_v1"));
+    data.insert(
+        "exported_at".into(),
+        serde_json::json!(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+    );
+    let conn = state.db.lock().unwrap();
+    for table in [
+        "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
+    ] {
+        data.insert(table.into(), serde_json::json!(dump_table(&conn, table)));
+    }
+    drop(conn);
+    let body = serde_json::to_vec_pretty(&data).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((
+        [
+            ("content-type", "application/json; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"classpoints_backup.json\""),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+async fn api_backup_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !is_authed(&state, &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if req.get("format").and_then(|v| v.as_str()) != Some("classpoints_backup_v1") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut counts = serde_json::Map::new();
+    for table in [
+        "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
+    ] {
+        tx.execute(&format!("DELETE FROM {}", table), [])
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut n = 0;
+        if let Some(rows) = req.get(table).and_then(|v| v.as_array()) {
+            for row in rows {
+                // 密码类设置不随备份覆盖，避免恢复后把自己锁在外面
+                if table == "settings" {
+                    let key = row.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    if matches!(key, "admin_password" | "lock_password" | "safety_code" | "screen_locked") {
+                        continue;
+                    }
+                }
+                if insert_json_row(&tx, table, row, false).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        counts.insert(table.into(), serde_json::json!(n));
+    }
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "ok": true, "counts": counts })))
 }
 
 // ---------- Gitee 远程升级 ----------
@@ -2185,6 +2389,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         db: Arc::new(Mutex::new(conn)),
         base_url: base_url.clone(),
         admin_sessions: Arc::new(Mutex::new(HashSet::new())),
+        lock_sessions: Arc::new(Mutex::new(HashSet::new())),
     };
 
     let app = Router::new()
@@ -2205,6 +2410,12 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/site_url", get(site_url))
         .route("/api/upgrade/check", get(api_upgrade_check))
         .route("/api/upgrade/install", post(api_upgrade_install))
+        .route("/api/lock/status", get(api_lock_status))
+        .route("/api/lock", post(api_lock_screen))
+        .route("/api/lock/verify", post(api_lock_verify))
+        .route("/api/lock/settings", post(api_lock_settings))
+        .route("/api/backup/export", get(api_backup_export))
+        .route("/api/backup/import", post(api_backup_import))
         .route("/api/students", get(api_students).post(api_add_student))
         .route("/api/students/import", post(api_import_students))
         .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))

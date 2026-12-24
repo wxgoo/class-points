@@ -165,6 +165,56 @@
     }
   };
 
+  // ---------- 锁屏保护 ----------
+  const LOCK_TOKEN_KEY = 'cp_lock_token';
+  function showLockMask() {
+    const mask = document.getElementById('lockMask');
+    if (mask) mask.style.display = 'flex';
+    const pwd = document.getElementById('lockPwd');
+    if (pwd) { pwd.value = ''; setTimeout(function(){ pwd.focus(); }, 50); }
+    const msg = document.getElementById('lockMsg');
+    if (msg) msg.textContent = '';
+  }
+  window.showLock = async function () {
+    try {
+      await fetch('/api/lock', { method: 'POST' });
+      try { sessionStorage.removeItem(LOCK_TOKEN_KEY); } catch (e) {}
+    } catch (e) {}
+    showLockMask();
+  };
+  window.checkLockStatus = async function () {
+    try {
+      const r = await fetch('/api/lock/status', { cache: 'no-store' });
+      const j = await r.json();
+      if (j.locked) showLockMask();
+    } catch (e) {}
+  };
+  window.doUnlock = async function () {
+    const input = document.getElementById('lockPwd');
+    const msg = document.getElementById('lockMsg');
+    const pwd = input ? input.value.trim() : '';
+    if (!pwd) { if (msg) msg.textContent = '请输入解锁密码'; return; }
+    try {
+      const r = await fetch('/api/lock/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pwd })
+      });
+      if (!r.ok) {
+        if (msg) msg.textContent = '密码不正确，请重试';
+        if (input) input.value = '';
+        return;
+      }
+      const j = await r.json();
+      try { sessionStorage.setItem(LOCK_TOKEN_KEY, j.token); } catch (e) {}
+      const mask = document.getElementById('lockMask');
+      if (mask) mask.style.display = 'none';
+      if (input) input.value = '';
+    } catch (e) {
+      if (msg) msg.textContent = '解锁失败：' + e.message;
+    }
+  };
+
   document.addEventListener('DOMContentLoaded', function () {
     ['donateMask', 'upgradeMask'].forEach(function (id) {
       const mask = document.getElementById(id);
@@ -180,8 +230,16 @@
         if (e.key === 'Enter') window.upgradeLogin();
       });
     }
+    const lockPwd = document.getElementById('lockPwd');
+    if (lockPwd) {
+      lockPwd.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') window.doUnlock();
+      });
+    }
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        const lm = document.getElementById('lockMask');
+        if (lm && lm.style.display === 'flex') return; // 锁屏时禁止 Esc 关闭
         window.closeDonate();
         window.closeUpgrade();
       }
@@ -189,4 +247,5 @@
   });
 
   init();
+  window.checkLockStatus();
 })();

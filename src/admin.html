@@ -150,6 +150,26 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
   <button onclick="changePwd()">修改密码</button>
   <span id="pwdTip" style="color:#ff6b9d;font-weight:bold"></span>
 </div>
+
+<div class="card">
+  <h2>🔐 锁屏密码与安全码</h2>
+  <input id="lockPwdNew" type="text" placeholder="锁屏密码（默认 1234）" autocomplete="off" spellcheck="false"
+         style="width:190px;-webkit-text-security:disc;text-security:disc" data-lpignore="true">
+  <input id="safetyCodeNew" type="text" placeholder="安全码（可选，用于解锁）" autocomplete="off" spellcheck="false"
+         style="width:190px" data-lpignore="true">
+  <button onclick="saveLockSettings()">保存锁屏设置</button>
+  <span id="lockTip" style="color:#ff6b9d;font-weight:bold"></span>
+  <div style="font-size:12px;color:#8a7aa0;margin-top:6px">解锁时「锁屏密码 / 安全码 / 管理密码」任一正确即可；管理密码也可直接解锁，防止忘记。</div>
+</div>
+
+<div class="card">
+  <h2>💾 数据备份与恢复</h2>
+  <button onclick="exportBackup()">导出整库备份</button>
+  <input type="file" id="backupFile" accept=".json,application/json" style="display:none" onchange="importBackup(this)">
+  <button onclick="document.getElementById('backupFile').click()">从备份恢复</button>
+  <span id="backupTip" style="color:#ff6b9d;font-weight:bold"></span>
+  <div style="font-size:12px;color:#8a7aa0;margin-top:6px">备份包含学生、积分明细、规则、奖品、兑换记录与回收站；恢复会覆盖当前数据，密码类设置保持不变。</div>
+</div>
 </div>
 
 <script>
@@ -395,6 +415,46 @@ async function changePwd(){
   const tip=document.getElementById('pwdTip');
   if(r.ok){tip.textContent='密码已修改 ✓';document.getElementById('oldPwd').value='';document.getElementById('newPwd').value='';setTimeout(()=>tip.textContent='',2500);}
   else{tip.textContent='当前密码错误';}
+}
+async function saveLockSettings(){
+  const lock_password=document.getElementById('lockPwdNew').value.trim();
+  const safety_code=document.getElementById('safetyCodeNew').value.trim();
+  const tip=document.getElementById('lockTip');
+  if(!lock_password){tip.textContent='锁屏密码不能为空';return;}
+  const r=await apiFetch('/api/lock/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lock_password,safety_code})});
+  if(r.ok){tip.textContent='锁屏设置已保存 ✓';document.getElementById('lockPwdNew').value='';setTimeout(()=>tip.textContent='',2500);}
+  else{tip.textContent='保存失败';}
+}
+async function exportBackup(){
+  const tip=document.getElementById('backupTip');
+  try{
+    const r=await fetch('/api/backup/export',{headers:authHeaders()});
+    if(!r.ok){tip.textContent='导出失败，请确认已登录';return;}
+    const blob=await r.blob();
+    const a=document.createElement('a');
+    const ts=new Date().toISOString().slice(0,10).replace(/-/g,'');
+    a.href=URL.createObjectURL(blob);
+    a.download='classpoints_backup_'+ts+'.json';
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+    tip.textContent='备份已导出 ✓';
+  }catch(e){tip.textContent='导出失败：'+e.message;}
+}
+async function importBackup(input){
+  const f=input.files && input.files[0];
+  if(!f)return;
+  const tip=document.getElementById('backupTip');
+  if(!confirm('从备份恢复会覆盖当前所有学生、积分与兑换数据，确定继续？')){input.value='';return;}
+  try{
+    const text=await f.text();
+    const data=JSON.parse(text);
+    const r=await apiFetch('/api/backup/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(!r.ok){tip.textContent='恢复失败：备份文件格式不正确';return;}
+    const j=await r.json();
+    tip.textContent='恢复完成 ✓ 学生 '+j.counts.students+' 人，积分记录 '+j.counts.point_logs+' 条';
+    setTimeout(()=>location.reload(),1200);
+  }catch(e){tip.textContent='恢复失败：'+e.message;}
+  input.value='';
 }
 function loadAll(){ loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions(); }
 boot();

@@ -14,8 +14,8 @@
   .tab.active{background:#ff9eb5;color:#fff;border-color:#ff6b9d}
   html,body{margin:0;padding:0;overflow:hidden}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:22px;padding:0 32px 24px;transform-origin:top center}
-  .card{background:#fff;border:4px solid #fff;border-radius:26px;padding:18px;text-align:center;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 30px rgba(0,0,0,.08);position:relative;overflow:hidden;transition:transform .2s}
-  .card:hover{transform:translateY(-4px) rotate(-.5deg)}
+  .card{background:#fff;border:4px solid #fff;border-radius:26px;padding:18px;text-align:center;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 30px rgba(0,0,0,.08);position:relative;overflow:hidden;transition:transform .2s;cursor:pointer}
+  .card:hover{transform:translateY(-4px) rotate(-.5deg);border-color:#ffd6e0}
   .card::after{content:"";position:absolute;right:-30px;top:-30px;width:90px;height:90px;background:radial-gradient(circle,#fff3b0,transparent 70%);border-radius:50%}
   .avatar{width:104px;height:104px;border-radius:50%;object-fit:cover;border:5px solid #ffd166;background:#fff;box-shadow:0 4px 0 rgba(0,0,0,.08)}
   .name{font-size:25px;font-weight:bold;margin-top:8px;color:#4a3b6b}
@@ -42,6 +42,34 @@
   .deco.d2{right:4%;top:32%;animation-delay:-3s}
   .deco.d3{left:7%;bottom:10%;animation-delay:-5s}
   @keyframes drift{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-16px) rotate(10deg)}}
+  /* 点卡片课堂加分/扣分弹窗 */
+  .qs-mask{position:fixed;inset:0;z-index:9000;display:none;align-items:center;justify-content:center;background:rgba(40,28,60,.55);padding:16px}
+  .qs-box{background:#fff;border-radius:22px;border:4px solid var(--skin-border,#ffd6e0);box-shadow:0 18px 50px rgba(0,0,0,.25);max-width:860px;width:100%;max-height:88vh;overflow:auto;padding:18px 22px;font-family:"Microsoft YaHei",sans-serif;color:#3a2d4d}
+  .qs-head{display:flex;justify-content:space-between;align-items:center;border-bottom:2px dashed var(--skin-border,#ffd6e0);padding-bottom:10px;margin-bottom:12px}
+  .qs-head b{font-size:20px;color:var(--skin-title,#ff6b9d)}
+  .qs-head span{font-size:13px;color:#8a7aa0;margin-left:10px}
+  .qs-close{border:none;background:#f2ecf8;border-radius:50%;width:32px;height:32px;font-size:16px;cursor:pointer;color:#6b5c7d}
+  .qs-auth{display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;padding:20px 0}
+  .qs-auth input{padding:8px 12px;border:2px solid var(--skin-border,#ffd6e0);border-radius:10px;font-size:14px;width:200px;outline:none}
+  .qs-body{display:flex;gap:14px;flex-wrap:wrap}
+  .qs-cats{width:140px;flex-shrink:0;border-right:1px solid #f0eaf6;padding-right:8px}
+  .qs-cat{padding:7px 10px;border-radius:10px;font-size:13px;cursor:pointer;margin-bottom:4px;color:#6b5c7d}
+  .qs-cat.active{background:var(--skin-active-bg,#ffe066);font-weight:bold;color:var(--skin-active-fg,#7a4a00)}
+  .qs-rules{flex:1;min-width:320px;display:flex;gap:12px;flex-wrap:wrap}
+  .qs-col{flex:1;min-width:190px;border-radius:14px;padding:10px;background:#f3fbf5}
+  .qs-col.minus{background:#fff3f3}
+  .qs-col h3{margin:0 0 8px;font-size:14px;color:#2e8b47}
+  .qs-col.minus h3{color:#d94a4a}
+  .qs-rule{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;border:1px solid #e8e0f0;border-radius:10px;padding:8px 10px;margin-bottom:6px;font-size:13px;cursor:pointer;transition:.15s}
+  .qs-rule:hover{border-color:var(--skin-accent,#ff6b9d);transform:translateY(-1px)}
+  .qs-rule b{color:#2e8b47}
+  .qs-col.minus .qs-rule b{color:#d94a4a}
+  .qs-custom{width:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px dashed #eee;padding-top:10px;margin-top:4px;font-size:13px}
+  .qs-custom input{padding:6px 10px;border:1px solid #ddd;border-radius:8px;font-size:13px;font-family:inherit;outline:none}
+  .qs-custom input[type=number]{width:72px}
+  .qs-custom button{padding:7px 14px;border:none;border-radius:999px;background:var(--skin-accent,#ff6b9d);color:#fff;font-weight:bold;cursor:pointer;font-family:inherit;font-size:13px}
+  .qs-custom button.minus{background:#e06a6a}
+  .qs-tip{margin-top:10px;font-size:13px;color:#2e8b47;font-weight:bold;min-height:18px}
 </style>
 </head>
 <body>
@@ -55,7 +83,38 @@
   <div class="tab" data-tab="group" onclick="switchTab('group')">小组均分</div>
   <div class="tab" data-tab="progress" onclick="switchTab('progress')">本周进步</div>
 </div>
+<div style="text-align:center;font-size:13px;color:#9b8db0;margin:-10px 0 8px">💡 点击学生卡片即可课堂加分 / 扣分（需管理密码或已解锁）</div>
 <div id="content"></div>
+
+<div class="qs-mask" id="qsMask">
+  <div class="qs-box">
+    <div class="qs-head">
+      <div><b id="qsName"></b><span id="qsMeta"></span></div>
+      <button class="qs-close" type="button" onclick="closeQuickScore()">✕</button>
+    </div>
+    <div class="qs-auth" id="qsAuth">
+      <span>请输入管理密码以启用课堂加分：</span>
+      <input type="password" id="qsPwd" placeholder="管理密码（默认 1234）" autocomplete="off">
+      <button class="upgrade-btn primary" type="button" onclick="qsLogin()">登录</button>
+      <span id="qsAuthMsg" style="color:#d94a4a;font-size:13px"></span>
+    </div>
+    <div class="qs-body" id="qsBody">
+      <div class="qs-cats" id="qsCats"></div>
+      <div class="qs-rules">
+        <div class="qs-col"><h3>➕ 加分规则</h3><div id="qsPlus"></div></div>
+        <div class="qs-col minus"><h3>➖ 扣分规则</h3><div id="qsMinus"></div></div>
+      </div>
+      <div class="qs-custom">
+        <span>自定义：</span>
+        <input type="number" id="qsDelta" value="1" min="1" max="100">
+        <input type="text" id="qsNote" placeholder="备注（可选）" style="width:160px">
+        <button type="button" onclick="quickApplyCustom(1)">加分</button>
+        <button class="minus" type="button" onclick="quickApplyCustom(-1)">扣分</button>
+      </div>
+    </div>
+    <div class="qs-tip" id="qsTip"></div>
+  </div>
+</div>
 
 <script>
 let tab='total';
@@ -92,7 +151,7 @@ async function refresh(){
 function card(s,rank,val){
   const p=s.pet;
   const pct=Math.round(p.progress*100);
-  return `<div class="card ${rank===1?'top1':''} ${p.level>=7?'legend':''}">
+  return `<div class="card ${rank===1?'top1':''} ${p.level>=7?'legend':''}" onclick="openQuickScore(${s.id})" title="点击课堂加分 / 扣分">
     <img class="avatar" src="${s.avatar_url}" onerror="this.src='/static/avatars/default.png'">
     <div class="name">${s.name}</div>
     <div class="no">学号 ${s.student_no} · ${s.group_name}</div>
@@ -136,6 +195,94 @@ async function loadClassName(){
 }
 loadClassName();setInterval(loadClassName,10000);
 refresh();setInterval(refresh,2000);
+
+// ---------- 点卡片课堂加分 / 扣分 ----------
+let qsStudent=null, qsRules=[], qsCat='全部';
+function qsAdminToken(){ try{return sessionStorage.getItem('cp_admin_token')||'';}catch(e){return '';} }
+function qsLockToken(){ try{return sessionStorage.getItem('cp_lock_token')||'';}catch(e){return '';} }
+function qsHeaders(){
+  const h={'Content-Type':'application/json'};
+  const a=qsAdminToken(), l=qsLockToken();
+  if(a) h['X-Admin-Token']=a;
+  if(l) h['X-Lock-Token']=l;
+  return h;
+}
+function qsUpdateAuth(){
+  const ok=!!(qsAdminToken()||qsLockToken());
+  document.getElementById('qsAuth').style.display=ok?'none':'flex';
+  document.getElementById('qsBody').style.display=ok?'block':'none';
+  if(ok) document.getElementById('qsAuthMsg').textContent='';
+}
+async function openQuickScore(id){
+  try{
+    const students=await (await fetch('/api/students')).json();
+    qsStudent=students.find(s=>s.id===id);
+    if(!qsStudent)return;
+    document.getElementById('qsMask').style.display='flex';
+    document.getElementById('qsName').textContent=qsStudent.name;
+    document.getElementById('qsMeta').textContent='当前 '+qsStudent.points+' 分 · 可用 '+qsStudent.available_points+' 分 · '+qsStudent.rank_title;
+    document.getElementById('qsTip').textContent='';
+    qsUpdateAuth();
+    qsRules=await (await fetch('/api/rules')).json();
+    qsCat='全部';
+    renderQsRules();
+  }catch(e){console.error(e);}
+}
+function closeQuickScore(){ document.getElementById('qsMask').style.display='none'; }
+async function qsLogin(){
+  const pwd=document.getElementById('qsPwd').value.trim();
+  const msg=document.getElementById('qsAuthMsg');
+  if(!pwd){msg.textContent='请输入管理密码';return;}
+  try{
+    const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});
+    if(!r.ok){msg.textContent='密码错误，请重试';return;}
+    const j=await r.json();
+    try{sessionStorage.setItem('cp_admin_token',j.token);}catch(e){}
+    document.getElementById('qsPwd').value='';
+    qsUpdateAuth();
+  }catch(e){msg.textContent='登录失败：'+e.message;}
+}
+function renderQsRules(){
+  const cats=['全部',...Array.from(new Set(qsRules.map(r=>r.category||'未分类')))];
+  document.getElementById('qsCats').innerHTML=cats.map(c=>
+    `<div class="qs-cat ${c===qsCat?'active':''}" onclick="qsCat='${c}';renderQsRules()">${c}</div>`).join('');
+  const list=qsCat==='全部'?qsRules:qsRules.filter(r=>(r.category||'未分类')===qsCat);
+  const plus=list.filter(r=>r.delta>0), minus=list.filter(r=>r.delta<0);
+  const row=r=>`<div class="qs-rule" onclick="quickApply('${String(r.name).replace(/'/g,"\\'")}',${r.delta})"><span>${r.name}</span><b>${r.delta>0?'+':''}${r.delta} 分</b></div>`;
+  document.getElementById('qsPlus').innerHTML=plus.length?plus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">暂无加分规则</div>';
+  document.getElementById('qsMinus').innerHTML=minus.length?minus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">暂无扣分规则</div>';
+}
+async function quickApply(ruleName,delta){
+  await postQuickScore(ruleName,delta,'');
+}
+async function quickApplyCustom(sign){
+  const el=document.getElementById('qsDelta');
+  const raw=parseInt(el.value,10);
+  if(!raw||raw<=0){document.getElementById('qsTip').textContent='请输入大于 0 的分值';return;}
+  await postQuickScore('手动调整',sign*raw,document.getElementById('qsNote').value.trim());
+}
+async function postQuickScore(ruleName,delta,note){
+  if(!qsStudent)return;
+  const tip=document.getElementById('qsTip');
+  tip.textContent='';
+  try{
+    const r=await fetch('/api/students/'+qsStudent.id+'/add',{
+      method:'POST',headers:qsHeaders(),
+      body:JSON.stringify({rule_name:ruleName,delta,note,operator:'课堂加分'})
+    });
+    if(r.status===401){tip.textContent='登录已失效，请重新输入管理密码';qsUpdateAuth();return;}
+    if(r.status===423){tip.textContent='已锁屏，请先解锁';return;}
+    if(!r.ok){tip.textContent='操作失败（'+r.status+'）';return;}
+    const s=await r.json();
+    qsStudent=s;
+    document.getElementById('qsMeta').textContent='当前 '+s.points+' 分 · 可用 '+s.available_points+' 分 · '+s.rank_title;
+    tip.textContent='✓ 已给 '+s.name+' '+(delta>0?'+':'')+delta+' 分（可在管理后台「积分变动记录」撤销）';
+    refresh();
+  }catch(e){tip.textContent='操作失败：'+e.message;}
+}
+document.getElementById('qsMask').addEventListener('click',function(e){if(e.target===this)closeQuickScore();});
+document.getElementById('qsPwd').addEventListener('keydown',function(e){if(e.key==='Enter')qsLogin();});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeQuickScore();});
 </script>
 <!--NAV_JS-->
 <script src="/static/site_qr.js"></script>
