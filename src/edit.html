@@ -75,13 +75,14 @@
 const id={{ID}};
 let currentPetType="{{PET_TYPE}}";
 async function refreshMe(){
-  const list=await (await fetch('/api/students')).json();
-  const me=list.find(s=>s.id===id);
+  const r=await fetch('/api/students/'+id);
+  if(!r.ok)return;
+  const me=await r.json();
   if(me){
     document.getElementById('points').textContent=me.points;
     document.getElementById('available').textContent=me.available_points;
     document.getElementById('petCurrent').innerHTML=me.pet.svg;
-    document.getElementById('petLabel').textContent='Lv.'+me.pet.level+' '+(me.pet.pet_name||'我的宠物');
+    document.getElementById('petLabel').textContent='Lv.'+me.pet.level+' '+(me.pet.pet_name||'我的宠物')+(me.grad_count>0?' 🎓×'+me.grad_count:'');
     currentPetType=me.pet.pet_type;
     highlightPetChoice();
   }
@@ -94,7 +95,7 @@ async function uploadAvatar(){
 }
 async function loadRewards(){
   const list=await (await fetch('/api/rewards')).json();
-  document.getElementById('rewards').innerHTML=list.map(r=>`<div class="rule" onclick="redeem(${r.id})">${r.name}（${r.cost}分）${r.stock>=0?'库存'+r.stock:'不限'}</div>`).join('');
+  document.getElementById('rewards').innerHTML=list.map(r=>`<div class="rule" onclick="redeem(${r.id})" title="${String(r.desc||'').replace(/"/g,'')}">${r.icon||'🎁'} ${r.name}（${r.cost}分）${r.stock>=0?'库存'+r.stock:'不限'}</div>`).join('');
 }
 async function redeem(rid){
   const res=await fetch('/api/redeem',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({student_id:id,reward_id:rid})});

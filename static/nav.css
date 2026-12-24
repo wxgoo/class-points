@@ -136,3 +136,9 @@ body[data-theme] .ava-opt.sel{border-color:var(--skin-accent)}
 .lock-box input{padding:10px 14px;border:2px solid var(--skin-border,#ffd6e0);border-radius:12px;font-size:16px;font-family:inherit;width:220px;outline:none;text-align:center}
 .lock-box input:focus{border-color:var(--skin-accent,#ff6b9d)}
 .lock-msg{min-height:20px;font-size:13px;color:#c62f2f;margin:8px 0}
+
+/* 顶部导航：班级切换下拉（各班名单与积分独立） */
+.cartoon-nav .nav-class{padding:9px 14px;margin:0;border-radius:999px;border:3px solid #fff;background:#fff;color:#5a3d7a;font-family:inherit;font-size:16px;font-weight:bold;cursor:pointer;box-shadow:0 4px 0 rgba(0,0,0,.12);max-width:240px;outline:none}
+.cartoon-nav .nav-class:hover{transform:translateY(-2px)}
+.cartoon-nav[data-theme="star"] .nav-class{background:#3d2c7a;color:#fff;border-color:#ffd700}
+@media(max-width:960px){.cartoon-nav .nav-class{padding:7px 10px;font-size:14px;border-width:2px;max-width:190px}}

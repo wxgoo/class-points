@@ -38,6 +38,7 @@ mod upgrade;
 mod pets;
 mod badges;
 mod rules_presets;
+mod rewards_presets;
 
 #[derive(Clone)]
 struct AppState {
@@ -71,6 +72,12 @@ struct Student {
     avatar_url: String,
     rank_title: String,
     pet: PetInfo,
+    /// 当前宠物周期内的积分（总积分 - 本轮领养时的起始积分）
+    cycle_points: i32,
+    /// 累计毕业次数（毕业后再领养可累计）
+    grad_count: i32,
+    /// 当前这只宠物是否已经毕业（已记录毕业）
+    cycle_graduated: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -101,6 +108,9 @@ struct Reward {
     cost: i32,
     stock: i32,
     valid_days: i32,
+    icon: String,
+    #[serde(rename = "desc")]
+    description: String,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +150,9 @@ struct RewardReq {
     cost: i32,
     stock: Option<i32>,
     valid_days: Option<i32>,
+    icon: Option<String>,
+    #[serde(rename = "desc")]
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +188,8 @@ struct AvatarPresetReq {
 struct PetUpdateReq {
     pet_type: Option<String>,
     pet_name: Option<String>,
+    /// true = 毕业后重新领养，开启新一轮成长（新宠物从 Lv.1 重新成长，可再得毕业徽章）
+    new_cycle: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +234,29 @@ struct SettingsResp {
     class_name: String,
     level_thresholds: Vec<i32>,
     default_thresholds: Vec<i32>,
+    auto_lock_minutes: i32,
+}
+
+#[derive(Deserialize)]
+struct AutoLockReq {
+    minutes: i32,
+}
+
+#[derive(Deserialize)]
+struct ClassReq {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct BatchUndoReq {
+    #[serde(default)]
+    ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct RewardPresetImportReq {
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
 /// 管理后台默认密码（首次启动写入 settings，之后以数据库中的为准）
@@ -323,16 +361,20 @@ async fn admin_auth_middleware(
         || (method == Method::GET && matches!(
             path.as_str(),
             "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules" | "/api/rules/presets"
-                | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
-                | "/api/site_url" | "/api/upgrade/check" | "/api/honor"
+                | "/api/rewards" | "/api/rewards/presets" | "/api/report" | "/api/week_gain" | "/api/qr/site"
+                | "/api/site_url" | "/api/upgrade/check" | "/api/honor" | "/api/classes"
         ))
+        || (method == Method::GET && path.starts_with("/api/students/"))
         || (method == Method::GET && path.starts_with("/api/export/"))
         || (method == Method::GET && path == "/api/redemptions/active")
         || (method == Method::POST && matches!(
             path.as_str(),
             // 学生扫码后的兑换，以及大屏点卡片直接课堂加减分（不需要密码；锁屏时仍会拦截）
-            "/api/redeem"
+            "/api/redeem" | "/api/classes"
         ))
+        || (method == Method::POST
+            && path.starts_with("/api/classes/")
+            && (path.ends_with("/switch") || path.ends_with("/rename")))
         || (method == Method::POST
             && path.starts_with("/api/students/")
             && path.ends_with("/add"))
@@ -432,6 +474,8 @@ fn insert_json_row(conn: &rusqlite::Connection, table: &str, row: &serde_json::V
     let cols: Vec<String> = stmt.column_names().iter()
         .map(|s| s.to_string())
         .filter(|c| !(skip_id && c.as_str() == "id"))
+        // 旧版备份/快照里没有的新列不写入，交给数据库默认值（例如班级 class_id、宠物起始积分等）
+        .filter(|c| row.as_object().map(|o| o.contains_key(c)).unwrap_or(true))
         .collect();
     drop(stmt);
     if cols.is_empty() { return Ok(()); }
@@ -527,6 +571,22 @@ fn init_db() -> Connection {
              UNIQUE(student_id, badge_key)
          );
 
+         CREATE TABLE IF NOT EXISTS graduations (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             student_id INTEGER NOT NULL,
+             cycle INTEGER NOT NULL DEFAULT 0,
+             pet_type TEXT NOT NULL DEFAULT '',
+             pet_name TEXT NOT NULL DEFAULT '',
+             graduated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+             UNIQUE(student_id, cycle)
+         );
+
+         CREATE TABLE IF NOT EXISTS classes (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL UNIQUE,
+             created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+         );
+
          CREATE TABLE IF NOT EXISTS deleted_items (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              kind TEXT NOT NULL,
@@ -541,6 +601,13 @@ fn init_db() -> Connection {
 
     let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_type TEXT NOT NULL DEFAULT 'cat'", []);
     let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_name TEXT NOT NULL DEFAULT ''", []);
+    // 多班级：每名学生归属一个班级；宠物周期：毕业后重新领养时以当时的积分作为新一轮起点
+    let _ = conn.execute("ALTER TABLE students ADD COLUMN class_id INTEGER NOT NULL DEFAULT 1", []);
+    let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_start_points INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute("ALTER TABLE students ADD COLUMN pet_cycle INTEGER NOT NULL DEFAULT 0", []);
+    // 奖品图标与说明（预设奖品库）
+    let _ = conn.execute("ALTER TABLE rewards ADD COLUMN icon TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE rewards ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
     // 兼容旧数据库：操作人（学科）字段
     let _ = conn.execute("ALTER TABLE point_logs ADD COLUMN operator TEXT NOT NULL DEFAULT ''", []);
     // 兼容旧数据库：奖品券有效期 / 指定使用日期 / 核销状态
@@ -585,6 +652,33 @@ fn init_db() -> Connection {
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('class_name', '班级积分')",
         [],
     );
+    // 多班级：旧版本把 settings.class_name 迁移为第一个班级；当前班级保存在 settings.current_class_id
+    let cls_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes", [], |r| r.get(0))
+        .unwrap_or(0);
+    if cls_count == 0 {
+        let legacy = get_setting(&conn, "class_name", "班级积分");
+        let legacy = if legacy.trim().is_empty() { "班级积分".to_string() } else { legacy };
+        let _ = conn.execute("INSERT INTO classes (name) VALUES (?1)", params![legacy]);
+    }
+    let cur_ok = get_setting(&conn, "current_class_id", "")
+        .parse::<i64>()
+        .ok()
+        .map(|id| {
+            conn.query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get::<_, i64>(0))
+                .unwrap_or(0)
+                > 0
+        })
+        .unwrap_or(false);
+    if !cur_ok {
+        let first: i64 = conn
+            .query_row("SELECT COALESCE(MIN(id),1) FROM classes", [], |r| r.get(0))
+            .unwrap_or(1);
+        let _ = conn.execute(
+            "INSERT INTO settings (key,value) VALUES ('current_class_id',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![first.to_string()],
+        );
+    }
     // 管理后台默认密码（仅首次写入，之后以数据库为准，用户可在后台修改）
     let _ = conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('admin_password', ?1)",
@@ -631,46 +725,94 @@ fn init_db() -> Connection {
         .query_row("SELECT COUNT(*) FROM rewards", [], |r| r.get(0))
         .unwrap_or(0);
     if rw_count == 0 {
-        for (n, c, s) in [
-            ("优先选座卡", 10, -1),
-            ("免作业卡", 20, 5),
-            ("自选同桌一周", 30, 3),
-            ("班级电影票", 15, 10),
-            ("午餐免排队", 5, -1),
-        ] {
-            conn.execute(
-                "INSERT INTO rewards (name, cost, stock) VALUES (?1,?2,?3)",
-                params![n, c, s],
-            )
-            .unwrap();
+        // 新安装写入 10 个带图标的起始奖品；其余可在「奖品预设库」按分类导入
+        for key in rewards_presets::STARTER_KEYS {
+            if let Some(p) = rewards_presets::by_key(key) {
+                conn.execute(
+                    "INSERT INTO rewards (name, cost, stock, valid_days, icon, description) VALUES (?1,?2,?3,?4,?5,?6)",
+                    params![p.name, p.cost, p.stock, p.valid_days, p.icon, p.desc],
+                )
+                .ok();
+            }
         }
     }
-    // 历史学生补发荣誉徽章（幂等）
+    // 旧版本已有的奖品：按名称匹配预设，补全图标与说明（不覆盖用户自定义）
+    for p in rewards_presets::PRESETS {
+        let _ = conn.execute(
+            "UPDATE rewards SET icon=?1, description=?2 WHERE name=?3 AND (icon='' OR description='')",
+            params![p.icon, p.desc, p.name],
+        );
+    }
+    // 历史学生补发荣誉徽章与毕业记录（幂等）
+    badges::legacy_graduations(&conn);
     badges::sync_all(&conn);
     conn
 }
 
-fn query_students(conn: &Connection) -> Vec<Student> {
+const STUDENT_COLS: &str = "id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name,pet_start_points,pet_cycle";
+
+fn student_from_row(r: &rusqlite::Row, th: &[i32; 8], gs: &badges::GradStat) -> rusqlite::Result<Student> {
+    let points: i32 = r.get(4)?;
+    let pet_type: String = r.get(7)?;
+    let pet_name: String = r.get(8)?;
+    let start: i32 = r.get(9)?;
+    let cycle: i64 = r.get(10)?;
+    let cycle_points = (points - start).max(0);
+    Ok(Student {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        student_no: r.get(2)?,
+        group_name: r.get(3)?,
+        points,
+        available_points: r.get(5)?,
+        avatar_url: r.get(6)?,
+        rank_title: rank_title(points),
+        pet: pet_info(cycle_points, &pet_type, &pet_name, th),
+        cycle_points,
+        grad_count: gs.count,
+        cycle_graduated: gs.cycles.contains(&cycle),
+    })
+}
+
+fn grad_stat_of(conn: &Connection, sid: i64) -> badges::GradStat {
+    let mut st = badges::GradStat::default();
+    if let Ok(mut stmt) = conn.prepare("SELECT cycle, graduated_at FROM graduations WHERE student_id=?1") {
+        if let Ok(rows) = stmt.query_map(params![sid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+            for (cyc, at) in rows.flatten() {
+                st.count += 1;
+                st.cycles.insert(cyc);
+                if at > st.last_at {
+                    st.last_at = at;
+                }
+            }
+        }
+    }
+    st
+}
+
+/// 按 id 读取单名学生（不限班级，供手机端编辑页与加分接口返回最新状态）
+fn student_by_id(conn: &Connection, id: i64) -> Option<Student> {
     let th = level_thresholds(conn);
+    let gs = grad_stat_of(conn, id);
     let mut stmt = conn
-        .prepare("SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students ORDER BY id")
+        .prepare(&format!("SELECT {} FROM students WHERE id=?1", STUDENT_COLS))
+        .ok()?;
+    stmt.query_row(params![id], |r| student_from_row(r, &th, &gs)).ok()
+}
+
+/// 当前班级的学生名单（按录入顺序）
+fn query_students(conn: &Connection, class_id: i64) -> Vec<Student> {
+    let th = level_thresholds(conn);
+    let stats = badges::graduation_stats(conn);
+    let default_gs = badges::GradStat::default();
+    let mut stmt = conn
+        .prepare(&format!("SELECT {} FROM students WHERE class_id=?1 ORDER BY id", STUDENT_COLS))
         .unwrap();
     let rows = stmt
-        .query_map([], |r| {
-            let points: i32 = r.get(4)?;
-            let pet_type: String = r.get(7)?;
-            let pet_name: String = r.get(8)?;
-            Ok(Student {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                student_no: r.get(2)?,
-                group_name: r.get(3)?,
-                points,
-                available_points: r.get(5)?,
-                avatar_url: r.get(6)?,
-                rank_title: rank_title(points),
-                pet: pet_info(points, &pet_type, &pet_name, &th),
-            })
+        .query_map(params![class_id], |r| {
+            let id: i64 = r.get(0)?;
+            let gs = stats.get(&id).unwrap_or(&default_gs);
+            student_from_row(r, &th, gs)
         })
         .unwrap();
     rows.filter_map(|r| r.ok()).collect()
@@ -750,9 +892,9 @@ fn render_page(template: &str, active: &str) -> Html<String> {
          </div></div>"
     );
     Html(template
-        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=7\">")
+        .replace("<!--NAV_CSS-->", "<link rel=\"stylesheet\" href=\"/static/nav.css?v=8\">")
         .replace("<!--NAV-->", &nav)
-        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=7\"></script>"))
+        .replace("<!--NAV_JS-->", "<script src=\"/static/nav.js?v=8\"></script>"))
 }
 
 async fn display_page() -> Html<String> {
@@ -761,29 +903,8 @@ async fn display_page() -> Html<String> {
 
 async fn edit_page(Path(id): Path<i64>, State(state): State<AppState>) -> Html<String> {
     let conn = state.db.lock().unwrap();
-    let th = level_thresholds(&conn);
-    let s: Option<Student> = conn
-        .query_row(
-            "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
-            params![id],
-            |r| {
-                let points: i32 = r.get(4)?;
-                let pet_type: String = r.get(7)?;
-                let pet_name: String = r.get(8)?;
-                Ok(Student {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    student_no: r.get(2)?,
-                    group_name: r.get(3)?,
-                    points,
-                    available_points: r.get(5)?,
-                    avatar_url: r.get(6)?,
-                    rank_title: rank_title(points),
-                    pet: pet_info(points, &pet_type, &pet_name, &th),
-                })
-            },
-        )
-        .ok();
+    let s: Option<Student> = student_by_id(&conn, id);
+    drop(conn);
     match s {
         Some(s) => render_page(
             &include_str!("edit.html")
@@ -1056,8 +1177,8 @@ async fn api_backup_export(
     );
     let conn = state.db.lock().unwrap();
     for table in [
-        "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
-        "student_badges",
+        "classes", "students", "point_rules", "point_logs", "rewards", "redemptions", "settings",
+        "deleted_items", "student_badges", "graduations",
     ] {
         data.insert(table.into(), serde_json::json!(dump_table(&conn, table)));
     }
@@ -1089,7 +1210,7 @@ async fn api_backup_import(
     let mut counts = serde_json::Map::new();
     // 兼容旧备份：没有 student_badges 表数据时保留现有徽章
     for table in [
-        "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
+        "classes", "students", "point_rules", "point_logs", "rewards", "redemptions", "settings", "deleted_items",
     ] {
         tx.execute(&format!("DELETE FROM {}", table), [])
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1117,7 +1238,33 @@ async fn api_backup_import(
             let _ = insert_json_row(&tx, "student_badges", row, false);
         }
     }
+    // 毕业记录：旧备份没有该表数据时清空，提交后由 legacy_graduations 依据毕业徽章重建
+    let _ = tx.execute("DELETE FROM graduations", []);
+    if let Some(rows) = req.get("graduations").and_then(|v| v.as_array()) {
+        for row in rows {
+            let _ = insert_json_row(&tx, "graduations", row, false);
+        }
+    }
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // 备份可能来自旧版本（无 classes / 无 class_id）：补建默认班级并校验当前班级有效
+    let cls_count: i64 = conn.query_row("SELECT COUNT(*) FROM classes", [], |r| r.get(0)).unwrap_or(0);
+    if cls_count == 0 {
+        let nm = get_setting(&conn, "class_name", "班级积分");
+        let _ = conn.execute("INSERT INTO classes (id,name) VALUES (1,?1)", params![nm]);
+        set_setting(&conn, "current_class_id", "1");
+    }
+    let cur_raw = get_setting(&conn, "current_class_id", "");
+    let cur_valid = cur_raw
+        .parse::<i64>()
+        .ok()
+        .map(|id| conn.query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0)
+        .unwrap_or(false);
+    if !cur_valid {
+        let first: i64 = conn.query_row("SELECT COALESCE(MIN(id),1) FROM classes", [], |r| r.get(0)).unwrap_or(1);
+        set_setting(&conn, "current_class_id", &first.to_string());
+    }
+    let cname = class_name_of(&conn, current_class_id(&conn));
+    set_setting(&conn, "class_name", &cname);
     badges::sync_all(&conn);
     Ok(Json(serde_json::json!({ "ok": true, "counts": counts })))
 }
@@ -1173,10 +1320,17 @@ async fn api_upgrade_install() -> impl IntoResponse {
 
 async fn api_students(State(state): State<AppState>) -> Json<Vec<Student>> {
     let conn = state.db.lock().unwrap();
-    Json(query_students(&conn))
+    let cid = current_class_id(&conn);
+    Json(query_students(&conn, cid))
 }
 
-// ---------- 班级名设置 ----------
+/// 单名学生（不限班级；手机端编辑页使用）
+async fn api_student_by_id(Path(id): Path<i64>, State(state): State<AppState>) -> Result<Json<Student>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    student_by_id(&conn, id).map(Json).ok_or(StatusCode::NOT_FOUND)
+}
+
+// ---------- 多班级管理 ----------
 fn get_setting(conn: &Connection, key: &str, default: &str) -> String {
     conn.query_row(
         "SELECT value FROM settings WHERE key=?1",
@@ -1186,13 +1340,170 @@ fn get_setting(conn: &Connection, key: &str, default: &str) -> String {
     .unwrap_or_else(|_| default.to_string())
 }
 
+fn set_setting(conn: &Connection, key: &str, value: &str) {
+    let _ = conn.execute(
+        "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    );
+}
+
+/// 当前班级 id（无效时回退到编号最小的班级）
+fn current_class_id(conn: &Connection) -> i64 {
+    if let Ok(id) = get_setting(conn, "current_class_id", "").parse::<i64>() {
+        let ok: i64 = conn
+            .query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get(0))
+            .unwrap_or(0);
+        if ok > 0 {
+            return id;
+        }
+    }
+    conn.query_row("SELECT COALESCE(MIN(id),1) FROM classes", [], |r| r.get(0))
+        .unwrap_or(1)
+}
+
+fn class_name_of(conn: &Connection, id: i64) -> String {
+    conn.query_row("SELECT name FROM classes WHERE id=?1", params![id], |r| r.get::<_, String>(0))
+        .unwrap_or_else(|_| "班级积分".to_string())
+}
+
+fn settings_resp(conn: &Connection) -> SettingsResp {
+    let cid = current_class_id(conn);
+    SettingsResp {
+        class_name: class_name_of(conn, cid),
+        level_thresholds: level_thresholds(conn).to_vec(),
+        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
+        auto_lock_minutes: get_setting(conn, "auto_lock_minutes", "0")
+            .parse::<i32>()
+            .unwrap_or(0)
+            .clamp(0, 240),
+    }
+}
+
+/// 班级列表（含人数与当前班级）
+async fn api_classes(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    let cid = current_class_id(&conn);
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.name, (SELECT COUNT(*) FROM students s WHERE s.class_id=c.id)
+             FROM classes c ORDER BY c.id",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "student_count": r.get::<_, i64>(2)?,
+            }))
+        })
+        .unwrap();
+    let classes: Vec<serde_json::Value> = rows.filter_map(|r| r.ok()).collect();
+    Json(serde_json::json!({ "classes": classes, "current_id": cid }))
+}
+
+async fn api_add_class(
+    State(state): State<AppState>,
+    Json(req): Json<ClassReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name: String = req.name.trim().chars().take(30).collect();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    let dup: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE name=?1", params![name], |r| r.get(0))
+        .unwrap_or(0);
+    if dup > 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    conn.execute("INSERT INTO classes (name) VALUES (?1)", params![name])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let id = conn.last_insert_rowid();
+    log_line(&format!("新建班级「{}」(id={})", name, id));
+    Ok(Json(serde_json::json!({ "ok": true, "id": id, "name": name })))
+}
+
+async fn api_switch_class(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let ok: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if ok == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    set_setting(&conn, "current_class_id", &id.to_string());
+    let name = class_name_of(&conn, id);
+    set_setting(&conn, "class_name", &name);
+    log_line(&format!("切换当前班级为「{}」(id={})", name, id));
+    Ok(Json(serde_json::json!({ "ok": true, "current_id": id, "name": name })))
+}
+
+async fn api_rename_class(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+    Json(req): Json<ClassReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name: String = req.name.trim().chars().take(30).collect();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if exists == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let dup: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE name=?1 AND id<>?2", params![name, id], |r| r.get(0))
+        .unwrap_or(0);
+    if dup > 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    conn.execute("UPDATE classes SET name=?1 WHERE id=?2", params![name, id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if current_class_id(&conn) == id {
+        set_setting(&conn, "class_name", &name);
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "name": name })))
+}
+
+/// 删除班级：只允许删除空班级，且至少保留一个班级
+async fn api_delete_class(Path(id): Path<i64>, State(state): State<AppState>) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM classes", [], |r| r.get(0)).unwrap_or(0);
+    if total <= 1 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if exists == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let stu: i64 = conn
+        .query_row("SELECT COUNT(*) FROM students WHERE class_id=?1", params![id], |r| r.get(0))
+        .unwrap_or(0);
+    if stu > 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    conn.execute("DELETE FROM classes WHERE id=?1", params![id])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if current_class_id(&conn) == id {
+        let first: i64 = conn.query_row("SELECT COALESCE(MIN(id),1) FROM classes", [], |r| r.get(0)).unwrap_or(1);
+        set_setting(&conn, "current_class_id", &first.to_string());
+        set_setting(&conn, "class_name", &class_name_of(&conn, first));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn api_get_settings(State(state): State<AppState>) -> Json<SettingsResp> {
     let conn = state.db.lock().unwrap();
-    Json(SettingsResp {
-        class_name: get_setting(&conn, "class_name", "班级积分"),
-        level_thresholds: level_thresholds(&conn).to_vec(),
-        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
-    })
+    Json(settings_resp(&conn))
 }
 
 #[derive(Deserialize)]
@@ -1215,38 +1526,49 @@ async fn api_set_level_thresholds(
     }
     let raw = req.thresholds.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",");
     let conn = state.db.lock().unwrap();
-    conn.execute(
-        "INSERT INTO settings (key,value) VALUES ('level_thresholds',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![raw],
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    set_setting(&conn, "level_thresholds", &raw);
     badges::sync_all(&conn);
-    Ok(Json(SettingsResp {
-        class_name: get_setting(&conn, "class_name", "班级积分"),
-        level_thresholds: level_thresholds(&conn).to_vec(),
-        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
-    }))
+    Ok(Json(settings_resp(&conn)))
 }
 
+/// 自动锁屏：无操作 N 分钟后自动锁屏（0 表示关闭，仅手动锁屏）
+async fn api_set_auto_lock(
+    State(state): State<AppState>,
+    Json(req): Json<AutoLockReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if req.minutes < 0 || req.minutes > 240 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let conn = state.db.lock().unwrap();
+    set_setting(&conn, "auto_lock_minutes", &req.minutes.to_string());
+    log_line(&format!(
+        "自动锁屏设置：{}",
+        if req.minutes == 0 { "关闭".to_string() } else { format!("{} 分钟无操作自动锁屏", req.minutes) }
+    ));
+    Ok(Json(serde_json::json!({ "ok": true, "auto_lock_minutes": req.minutes })))
+}
+
+/// 修改当前班级名称
 async fn api_set_class_name(
     State(state): State<AppState>,
     Json(req): Json<ClassNameReq>,
 ) -> Result<Json<SettingsResp>, StatusCode> {
-    let name = req.class_name.trim().to_string();
+    let name: String = req.class_name.trim().chars().take(30).collect();
     if name.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let conn = state.db.lock().unwrap();
-    conn.execute(
-        "INSERT INTO settings (key,value) VALUES ('class_name',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![name],
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(SettingsResp {
-        class_name: name,
-        level_thresholds: level_thresholds(&conn).to_vec(),
-        default_thresholds: DEFAULT_LEVEL_THRESHOLDS.to_vec(),
-    }))
+    let cid = current_class_id(&conn);
+    let dup: i64 = conn
+        .query_row("SELECT COUNT(*) FROM classes WHERE name=?1 AND id<>?2", params![name, cid], |r| r.get(0))
+        .unwrap_or(0);
+    if dup > 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    conn.execute("UPDATE classes SET name=?1 WHERE id=?2", params![name, cid])
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    set_setting(&conn, "class_name", &name);
+    Ok(Json(settings_resp(&conn)))
 }
 
 // ---------- 学生增删改 ----------
@@ -1259,17 +1581,19 @@ async fn api_add_student(
         return Err(StatusCode::BAD_REQUEST);
     }
     let conn = state.db.lock().unwrap();
+    let cid = current_class_id(&conn);
     conn.execute(
-        "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type)
-         VALUES (?1,?2,?3,'/static/avatars/default.png','cat')",
+        "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type, class_id)
+         VALUES (?1,?2,?3,'/static/avatars/default.png','cat',?4)",
         params![
             name,
             req.student_no.unwrap_or_default().trim(),
-            req.group_name.unwrap_or_else(|| "未分组".into()).trim()
+            req.group_name.unwrap_or_else(|| "未分组".into()).trim(),
+            cid
         ],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(query_students(&conn)))
+    Ok(Json(query_students(&conn, cid)))
 }
 
 async fn api_update_student(
@@ -1292,10 +1616,11 @@ async fn api_update_student(
         ],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(query_students(&conn)))
+    let cid = current_class_id(&conn);
+    Ok(Json(query_students(&conn, cid)))
 }
 
-/// 删除单个学生：先完整存入回收站（学生 + 积分记录 + 兑换记录），再清理关联表
+/// 删除单个学生：先完整存入回收站（学生 + 积分记录 + 兑换记录 + 毕业记录），再清理关联表
 fn delete_student_inner(conn: &mut Connection, id: i64) -> Result<(), StatusCode> {
     if let Some(stu) = dump_table(conn, "students").into_iter().find(|v| v["id"].as_i64() == Some(id)) {
         let sid = stu["id"].as_i64().unwrap_or(id);
@@ -1303,8 +1628,10 @@ fn delete_student_inner(conn: &mut Connection, id: i64) -> Result<(), StatusCode
             .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
         let reds: Vec<serde_json::Value> = dump_table(conn, "redemptions")
             .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
+        let grads: Vec<serde_json::Value> = dump_table(conn, "graduations")
+            .into_iter().filter(|v| v["student_id"].as_i64() == Some(sid)).collect();
         let name = stu["name"].as_str().unwrap_or("").to_string();
-        let payload = serde_json::json!({"id": sid, "name": name, "student": stu, "point_logs": logs, "redemptions": reds}).to_string();
+        let payload = serde_json::json!({"id": sid, "name": name, "student": stu, "point_logs": logs, "redemptions": reds, "graduations": grads}).to_string();
         archive_deleted(conn, "student", sid, &name, &payload);
     }
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1313,6 +1640,7 @@ fn delete_student_inner(conn: &mut Connection, id: i64) -> Result<(), StatusCode
     tx.execute("DELETE FROM redemptions WHERE student_id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.execute("DELETE FROM student_badges WHERE student_id=?1", params![id]).ok();
+    tx.execute("DELETE FROM graduations WHERE student_id=?1", params![id]).ok();
     tx.execute("DELETE FROM students WHERE id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1325,7 +1653,8 @@ async fn api_delete_student(
 ) -> Result<Json<Vec<Student>>, StatusCode> {
     let mut conn = state.db.lock().unwrap();
     delete_student_inner(&mut conn, id)?;
-    Ok(Json(query_students(&conn)))
+    let cid = current_class_id(&conn);
+    Ok(Json(query_students(&conn, cid)))
 }
 
 #[derive(Deserialize)]
@@ -1416,43 +1745,70 @@ async fn api_import_students(
 
     let mut conn = state.db.lock().unwrap();
     let replace = req.replace.unwrap_or(false);
+    let cid = current_class_id(&conn);
     if replace {
-        // 覆盖模式：先把删除前的整班名单与记录存入回收站，再清空
-        let students = dump_table(&conn, "students");
-        let logs = dump_table(&conn, "point_logs");
-        let reds = dump_table(&conn, "redemptions");
+        // 覆盖模式：只处理当前班级；先把本班名单与记录存入回收站（含徽章与毕业记录），再清空本班
+        let sids: Vec<i64> = dump_table(&conn, "students")
+            .into_iter()
+            .filter(|v| v["class_id"].as_i64() == Some(cid))
+            .filter_map(|v| v["id"].as_i64())
+            .collect();
+        let sid_set: HashSet<i64> = sids.iter().copied().collect();
+        let students: Vec<serde_json::Value> = dump_table(&conn, "students")
+            .into_iter()
+            .filter(|v| v["class_id"].as_i64() == Some(cid))
+            .collect();
+        let filter_sid = |table: &str| -> Vec<serde_json::Value> {
+            dump_table(&conn, table)
+                .into_iter()
+                .filter(|v| v["student_id"].as_i64().map(|s| sid_set.contains(&s)).unwrap_or(false))
+                .collect()
+        };
+        let logs = filter_sid("point_logs");
+        let reds = filter_sid("redemptions");
+        let badges_rows = filter_sid("student_badges");
+        let grads = filter_sid("graduations");
         if !students.is_empty() || !logs.is_empty() || !reds.is_empty() {
-            let label = format!("覆盖前名单快照（{} 名学生）", students.len());
+            let label = format!(
+                "覆盖前名单快照（{} · {} 名学生）",
+                class_name_of(&conn, cid),
+                students.len()
+            );
             let payload = serde_json::json!({
+                "class_id": cid,
                 "students": students,
                 "point_logs": logs,
-                "redemptions": reds
-            }).to_string();
+                "redemptions": reds,
+                "student_badges": badges_rows,
+                "graduations": grads
+            })
+            .to_string();
             archive_deleted(&conn, "snapshot", 0, &label, &payload);
         }
     }
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if replace {
-        tx.execute("DELETE FROM point_logs", [])
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        tx.execute("DELETE FROM redemptions", [])
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        tx.execute("DELETE FROM students", [])
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        tx.execute("DELETE FROM student_badges", [])
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for sql in [
+            "DELETE FROM point_logs WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM redemptions WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM student_badges WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM graduations WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM students WHERE class_id=?1",
+        ] {
+            tx.execute(sql, params![cid]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
     }
     for (name, no, group) in &parsed {
         tx.execute(
-            "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type)
-             VALUES (?1,?2,?3,'/static/avatars/default.png','cat')",
-            params![name, no, group],
+            "INSERT INTO students (name, student_no, group_name, avatar_url, pet_type, class_id)
+             VALUES (?1,?2,?3,'/static/avatars/default.png','cat',?4)",
+            params![name, no, group, cid],
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     badges::sync_all(&conn);
-    Ok(Json(query_students(&conn)))
+    Ok(Json(query_students(&conn, cid)))
 }
 
 async fn api_add_points(
@@ -1475,29 +1831,7 @@ async fn api_add_points(
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     badges::sync_student(&conn, id);
-    let th = level_thresholds(&conn);
-    let s = conn
-        .query_row(
-            "SELECT id,name,student_no,group_name,points,available_points,avatar_url,pet_type,pet_name FROM students WHERE id=?1",
-            params![id],
-            |r| {
-                let points: i32 = r.get(4)?;
-                let pet_type: String = r.get(7)?;
-                let pet_name: String = r.get(8)?;
-                Ok(Student {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    student_no: r.get(2)?,
-                    group_name: r.get(3)?,
-                    points,
-                    available_points: r.get(5)?,
-                    avatar_url: r.get(6)?,
-                    rank_title: rank_title(points),
-                    pet: pet_info(points, &pet_type, &pet_name, &th),
-                })
-            },
-        )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let s = student_by_id(&conn, id).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(s))
 }
 
@@ -1675,12 +2009,23 @@ async fn api_restore_deleted_item(
         let cost = v["cost"].as_i64().unwrap_or(0) as i32;
         let stock = v["stock"].as_i64().unwrap_or(-1) as i32;
         let valid_days = v["valid_days"].as_i64().unwrap_or(7) as i32;
+        let icon = v["icon"].as_str().filter(|s| !s.is_empty()).unwrap_or("🎁").to_string();
+        let desc = v["description"]
+            .as_str()
+            .or_else(|| v["desc"].as_str())
+            .unwrap_or("")
+            .to_string();
         let orig_id = v["id"].as_i64().unwrap_or(0);
         conn.execute(
-            "INSERT INTO rewards (id,name,cost,stock,valid_days) VALUES (?1,?2,?3,?4,?5)",
-            params![orig_id, name, cost, stock, valid_days],
+            "INSERT INTO rewards (id,name,cost,stock,valid_days,icon,description) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![orig_id, name, cost, stock, valid_days, icon, desc],
         )
-        .or_else(|_| conn.execute("INSERT INTO rewards (name,cost,stock,valid_days) VALUES (?1,?2,?3,?4)", params![name, cost, stock, valid_days]))
+        .or_else(|_| {
+            conn.execute(
+                "INSERT INTO rewards (name,cost,stock,valid_days,icon,description) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![name, cost, stock, valid_days, icon, desc],
+            )
+        })
     } else if kind == "student" {
         let stu = v["student"].as_object().ok_or(rusqlite::Error::InvalidQuery)?;
         let stu_val = serde_json::Value::Object(stu.clone());
@@ -1695,21 +2040,44 @@ async fn api_restore_deleted_item(
             insert_json_row(&conn, "students", &stu_val, true)?;
             conn.last_insert_rowid()
         };
-        for tbl in ["point_logs", "redemptions"] {
+        for tbl in ["point_logs", "redemptions", "graduations"] {
             if let Some(arr) = v[tbl].as_array() {
                 for item in arr {
                     let mut obj = item.as_object().ok_or(rusqlite::Error::InvalidQuery)?.clone();
                     obj.insert("student_id".into(), serde_json::Value::from(target_id));
-                    insert_json_row(&conn, tbl, &serde_json::Value::Object(obj), true)?;
+                    insert_json_row(&conn, tbl, &serde_json::Value::Object(obj), true).ok();
                 }
             }
         }
         Ok(0)
     } else if kind == "snapshot" {
-        restore_table(&conn, "students", v["students"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
-        restore_table(&conn, "point_logs", v["point_logs"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
-        restore_table(&conn, "redemptions", v["redemptions"].as_array().ok_or(rusqlite::Error::InvalidQuery)?)?;
-        let _ = conn.execute("DELETE FROM student_badges", []);
+        let students = v["students"].as_array().ok_or(rusqlite::Error::InvalidQuery)?;
+        let snap_class = v["class_id"]
+            .as_i64()
+            .or_else(|| students.first().and_then(|s| s["class_id"].as_i64()))
+            .unwrap_or_else(|| current_class_id(&conn));
+        // 只恢复快照所属班级，不影响其他班级；班内现有数据先清空
+        for sql in [
+            "DELETE FROM point_logs WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM redemptions WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM student_badges WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM graduations WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+            "DELETE FROM students WHERE class_id=?1",
+        ] {
+            conn.execute(sql, params![snap_class])?;
+        }
+        for s in students {
+            let mut obj = s.as_object().ok_or(rusqlite::Error::InvalidQuery)?.clone();
+            obj.entry("class_id").or_insert(serde_json::Value::from(snap_class));
+            insert_json_row(&conn, "students", &serde_json::Value::Object(obj), false)?;
+        }
+        for tbl in ["point_logs", "redemptions", "student_badges", "graduations"] {
+            if let Some(arr) = v[tbl].as_array() {
+                for item in arr {
+                    insert_json_row(&conn, tbl, item, false).ok();
+                }
+            }
+        }
         Ok(0)
     } else {
         Err(rusqlite::Error::InvalidQuery)
@@ -1731,6 +2099,9 @@ fn query_logs(conn: &Connection, q: &HashMap<String, String>) -> Vec<PointLog> {
          FROM point_logs l LEFT JOIN students s ON l.student_id=s.id WHERE 1=1",
     );
     let mut args: Vec<String> = Vec::new();
+    // 只看当前班级的记录（学生被删除后其记录也一并清理）
+    sql.push_str(" AND s.class_id = ?");
+    args.push(current_class_id(conn).to_string());
     if let Some(sid) = q.get("student_id").map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if sid.parse::<i64>().is_ok() {
             sql.push_str(" AND l.student_id = ?");
@@ -1832,9 +2203,10 @@ async fn api_export_logs_csv(
 /// 导出学生名单与积分汇总 CSV
 async fn api_export_students_csv(State(state): State<AppState>) -> Response {
     let conn = state.db.lock().unwrap();
-    let students = query_students(&conn);
+    let cid = current_class_id(&conn);
+    let students = query_students(&conn, cid);
     let badges = badges::for_students(&conn);
-    let mut out = String::from("\u{feff}姓名,学号,分组,总积分,可用积分,宠物,等级,称号,徽章,是否毕业\r\n");
+    let mut out = String::from("\u{feff}姓名,学号,分组,总积分,可用积分,宠物,等级,称号,徽章,是否毕业,毕业次数\r\n");
     for s in students {
         let bs = badges.get(&s.id).cloned().unwrap_or_default();
         let names = bs
@@ -1842,14 +2214,14 @@ async fn api_export_students_csv(State(state): State<AppState>) -> Response {
             .filter_map(|b| b["name"].as_str().map(|n| n.to_string()))
             .collect::<Vec<_>>()
             .join(" ");
-        let graduated = bs.iter().any(|b| b["key"] == "graduate");
+        let graduated = s.grad_count > 0;
         let pet = if s.pet.pet_name.is_empty() {
             pets::name_of(&s.pet.pet_type).to_string()
         } else {
             format!("{}（{}）", s.pet.pet_name, pets::name_of(&s.pet.pet_type))
         };
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\r\n",
             csv_cell(&s.name),
             csv_cell(&s.student_no),
             csv_cell(&s.group_name),
@@ -1859,7 +2231,8 @@ async fn api_export_students_csv(State(state): State<AppState>) -> Response {
             format!("Lv.{}", s.pet.level),
             csv_cell(&s.rank_title),
             csv_cell(&names),
-            if graduated { "是" } else { "否" }
+            if graduated { "是" } else { "否" },
+            s.grad_count
         ));
     }
     csv_response("xuesheng_mingdan", out)
@@ -1869,19 +2242,17 @@ async fn api_export_students_csv(State(state): State<AppState>) -> Response {
 async fn api_honor(State(state): State<AppState>) -> Json<serde_json::Value> {
     let conn = state.db.lock().unwrap();
     let th = level_thresholds(&conn);
-    let students = query_students(&conn);
+    let cid = current_class_id(&conn);
+    let students = query_students(&conn, cid);
     let badge_map = badges::for_students(&conn);
+    let stats = badges::graduation_stats(&conn);
+    let default_st = badges::GradStat::default();
     let list: Vec<serde_json::Value> = students
         .into_iter()
         .map(|s| {
             let bs = badge_map.get(&s.id).cloned().unwrap_or_default();
-            let graduated = bs.iter().any(|b| b["key"] == "graduate");
-            let grad_at = bs
-                .iter()
-                .find(|b| b["key"] == "graduate")
-                .and_then(|b| b["awarded_at"].as_str())
-                .unwrap_or("")
-                .to_string();
+            let st = stats.get(&s.id).unwrap_or(&default_st);
+            let graduated = st.count > 0;
             serde_json::json!({
                 "id": s.id,
                 "name": s.name,
@@ -1897,9 +2268,12 @@ async fn api_honor(State(state): State<AppState>) -> Json<serde_json::Value> {
                 "level": s.pet.level,
                 "progress": s.pet.progress,
                 "next_threshold": s.pet.next_threshold,
+                "cycle_points": s.cycle_points,
+                "cycle_graduated": s.cycle_graduated,
+                "grad_count": s.grad_count,
                 "badges": bs,
                 "graduated": graduated,
-                "graduated_at": grad_at
+                "graduated_at": st.last_at
             })
         })
         .collect();
@@ -1910,23 +2284,25 @@ async fn api_honor(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "students": list,
         "badges": defs,
-        "thresholds": th.to_vec()
+        "thresholds": th.to_vec(),
+        "class_name": class_name_of(&conn, cid)
     }))
 }
 
 /// 大屏「本周进步」用：只返回近 7 天每名学生的积分变化汇总，不暴露明细
 async fn api_week_gain(State(state): State<AppState>) -> Json<HashMap<i64, i32>> {
     let conn = state.db.lock().unwrap();
+    let cid = current_class_id(&conn);
     let mut stmt = conn
         .prepare(
-            "SELECT student_id, COALESCE(SUM(delta),0)
-             FROM point_logs
-             WHERE undone=0 AND created_at >= datetime('now','-7 days','localtime')
-             GROUP BY student_id",
+            "SELECT l.student_id, COALESCE(SUM(l.delta),0)
+             FROM point_logs l JOIN students s ON s.id=l.student_id
+             WHERE l.undone=0 AND s.class_id=?1 AND l.created_at >= datetime('now','-7 days','localtime')
+             GROUP BY l.student_id",
         )
         .unwrap();
     let map = stmt
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
+        .query_map(params![cid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?)))
         .unwrap()
         .flatten()
         .collect();
@@ -1950,14 +2326,112 @@ async fn api_undo_log(Path(id): Path<i64>, State(state): State<AppState>) -> Sta
                 params![delta, sid],
             )
             .ok();
+            badges::sync_student(&conn, sid);
         }
     }
     StatusCode::OK
 }
 
+/// 批量撤回所选记录：逐条回滚未撤销的记录，返回实际撤回条数
+async fn api_batch_undo_logs(
+    State(state): State<AppState>,
+    Json(req): Json<BatchUndoReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if req.ids.is_empty() || req.ids.len() > 500 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut touched: HashSet<i64> = HashSet::new();
+    let mut count = 0usize;
+    for id in &req.ids {
+        let row: Option<(i64, i32, i32)> = tx
+            .query_row(
+                "SELECT student_id, delta, undone FROM point_logs WHERE id=?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((sid, delta, 0)) = row {
+            tx.execute("UPDATE point_logs SET undone=1 WHERE id=?1", params![id]).ok();
+            tx.execute(
+                "UPDATE students SET points = points - ?1, available_points = available_points - ?1 WHERE id = ?2",
+                params![delta, sid],
+            )
+            .ok();
+            touched.insert(sid);
+            count += 1;
+        }
+    }
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for sid in touched {
+        badges::sync_student(&conn, sid);
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "count": count })))
+}
+
+/// 撤回上一次操作：把最近一条记录所在批次（同一秒、同一规则、同一操作人）的有效记录一并回滚
+async fn api_undo_latest_log(State(state): State<AppState>) -> Result<Json<serde_json::Value>, StatusCode> {
+    let mut conn = state.db.lock().unwrap();
+    let cid = current_class_id(&conn);
+    let last: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT l.created_at, l.rule_name, l.operator FROM point_logs l JOIN students s ON s.id=l.student_id
+             WHERE l.undone=0 AND s.class_id=?1 ORDER BY l.id DESC LIMIT 1",
+            params![cid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let Some((created_at, rule_name, operator)) = last else {
+        return Ok(Json(serde_json::json!({ "ok": true, "count": 0 })));
+    };
+    let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut ids: Vec<i64> = Vec::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT l.id FROM point_logs l JOIN students s ON s.id=l.student_id
+                 WHERE l.undone=0 AND s.class_id=?1 AND l.created_at=?2 AND l.rule_name=?3 AND l.operator=?4",
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let rows = stmt
+            .query_map(params![cid, created_at, rule_name, operator], |r| r.get::<_, i64>(0))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        ids.extend(rows.flatten());
+    }
+    let mut touched: HashSet<i64> = HashSet::new();
+    let mut count = 0usize;
+    for id in &ids {
+        let row: Option<(i64, i32, i32)> = tx
+            .query_row(
+                "SELECT student_id, delta, undone FROM point_logs WHERE id=?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((sid, delta, 0)) = row {
+            tx.execute("UPDATE point_logs SET undone=1 WHERE id=?1", params![id]).ok();
+            tx.execute(
+                "UPDATE students SET points = points - ?1, available_points = available_points - ?1 WHERE id = ?2",
+                params![delta, sid],
+            )
+            .ok();
+            touched.insert(sid);
+            count += 1;
+        }
+    }
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for sid in touched {
+        badges::sync_student(&conn, sid);
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "count": count })))
+}
+
 async fn api_rewards(State(state): State<AppState>) -> Json<Vec<Reward>> {
     let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare("SELECT id,name,cost,stock,valid_days FROM rewards ORDER BY id").unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id,name,cost,stock,valid_days,icon,description FROM rewards ORDER BY id")
+        .unwrap();
     let rows = stmt
         .query_map([], |r| {
             Ok(Reward {
@@ -1966,20 +2440,60 @@ async fn api_rewards(State(state): State<AppState>) -> Json<Vec<Reward>> {
                 cost: r.get(2)?,
                 stock: r.get(3)?,
                 valid_days: r.get::<_, Option<i32>>(4)?.unwrap_or(7),
+                icon: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                description: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
             })
         })
         .unwrap();
     Json(rows.filter_map(|r| r.ok()).collect())
 }
 
+/// 奖品预设库目录（带图标与说明，管理后台按分类勾选导入）
+async fn api_reward_presets(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    Json(rewards_presets::catalog_json(&conn))
+}
+
+async fn api_import_reward_presets(
+    State(state): State<AppState>,
+    Json(req): Json<RewardPresetImportReq>,
+) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    let filter = if req.categories.is_empty() { None } else { Some(req.categories.as_slice()) };
+    let (added, skipped, unknown) = rewards_presets::import_missing(&conn, filter);
+    log_line(&format!(
+        "导入预设奖品：新增 {} 个，跳过已存在 {} 个{}",
+        added,
+        skipped,
+        if unknown.is_empty() { String::new() } else { format!("，未知分类：{}", unknown.join("、")) }
+    ));
+    Json(serde_json::json!({
+        "ok": true, "added": added, "skipped": skipped, "unknown": unknown,
+        "total": rewards_presets::PRESETS.len()
+    }))
+}
+
 async fn api_add_reward(
     State(state): State<AppState>,
     Json(req): Json<RewardReq>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let icon: String = req.icon.unwrap_or_default().trim().chars().take(8).collect();
+    let desc: String = req.description.unwrap_or_default().trim().chars().take(80).collect();
     let conn = state.db.lock().unwrap();
     conn.execute(
-        "INSERT INTO rewards (name, cost, stock, valid_days) VALUES (?1,?2,?3,?4)",
-        params![req.name, req.cost, req.stock.unwrap_or(-1), req.valid_days.unwrap_or_else(default_valid_days).max(0)],
+        "INSERT INTO rewards (name, cost, stock, valid_days, icon, description) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            name,
+            req.cost,
+            req.stock.unwrap_or(-1),
+            req.valid_days.unwrap_or_else(default_valid_days).max(0),
+            icon,
+            desc
+        ],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -2004,16 +2518,16 @@ async fn api_update_reward_valid_days(
 
 async fn api_delete_reward(Path(id): Path<i64>, State(state): State<AppState>) -> StatusCode {
     let conn = state.db.lock().unwrap();
-    let row: Option<(String, i32, i32, i32)> = conn
-        .query_row("SELECT name,cost,stock,valid_days FROM rewards WHERE id=?1", params![id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    let row: Option<(String, i32, i32, i32, String, String)> = conn
+        .query_row("SELECT name,cost,stock,valid_days,icon,description FROM rewards WHERE id=?1", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?.unwrap_or_default(), r.get::<_, Option<String>>(5)?.unwrap_or_default()))
         })
         .ok();
-    let (name, cost, stock, valid_days) = match row {
+    let (name, cost, stock, valid_days, icon, description) = match row {
         Some(v) => v,
         None => return StatusCode::NOT_FOUND,
     };
-    let payload = serde_json::json!({"id": id, "name": name, "cost": cost, "stock": stock, "valid_days": valid_days}).to_string();
+    let payload = serde_json::json!({"id": id, "name": name, "cost": cost, "stock": stock, "valid_days": valid_days, "icon": icon, "description": description}).to_string();
     archive_deleted(&conn, "reward", id, &name, &payload);
     match conn.execute("DELETE FROM rewards WHERE id=?1", params![id]) {
         Ok(0) => StatusCode::NOT_FOUND,
@@ -2084,6 +2598,7 @@ async fn api_redeem(
 async fn api_active_redemptions(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
     let conn = state.db.lock().unwrap();
     let today = today_str();
+    let cid = current_class_id(&conn);
     let mut stmt = conn
         .prepare(
             "SELECT r.id, r.student_id, s.name, r.reward_name, r.cost, r.created_at,
@@ -2091,12 +2606,12 @@ async fn api_active_redemptions(State(state): State<AppState>) -> Json<Vec<serde
                     CASE WHEN r.expire_date='' THEN -1
                          ELSE CAST(julianday(r.expire_date)-julianday(?1) AS INTEGER) END AS days_left
              FROM redemptions r LEFT JOIN students s ON r.student_id=s.id
-             WHERE r.undone=0 AND r.used=0 AND (r.expire_date='' OR r.expire_date >= ?1)
+             WHERE r.undone=0 AND r.used=0 AND s.class_id=?2 AND (r.expire_date='' OR r.expire_date >= ?1)
              ORDER BY r.expire_date='' DESC, r.expire_date ASC, r.id DESC",
         )
         .unwrap();
     let rows = stmt
-        .query_map(params![today], |r| {
+        .query_map(params![today, cid], |r| {
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
                 "student_id": r.get::<_, i64>(1)?,
@@ -2177,16 +2692,18 @@ async fn api_use_redemption(
 async fn api_redemptions(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
     let conn = state.db.lock().unwrap();
     let today = today_str();
+    let cid = current_class_id(&conn);
     let mut stmt = conn
         .prepare(
             "SELECT r.id, r.reward_name, r.cost, r.created_at, r.undone, s.name,
                     r.use_date, r.expire_date, r.used, r.used_at
              FROM redemptions r LEFT JOIN students s ON r.student_id=s.id
+             WHERE s.class_id=?1
              ORDER BY r.id DESC LIMIT 200",
         )
         .unwrap();
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params![cid], |r| {
             let use_date: String = r.get(6)?;
             let expire_date: String = r.get(7)?;
             let used: i32 = r.get(8)?;
@@ -2242,6 +2759,7 @@ async fn api_report(
     State(state): State<AppState>,
 ) -> Json<Vec<ReportRow>> {
     let conn = state.db.lock().unwrap();
+    let cid = current_class_id(&conn);
     let where_time = match q.range.as_deref() {
         Some("week") => "AND l.created_at >= datetime('now','-7 days','localtime')",
         Some("month") => "AND l.created_at >= datetime('now','-30 days','localtime')",
@@ -2253,13 +2771,14 @@ async fn api_report(
                 COALESCE(SUM(CASE WHEN l.undone=0 AND l.delta>0 THEN 1 ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN l.undone=0 AND l.delta<0 THEN 1 ELSE 0 END),0)
          FROM students s
-         LEFT JOIN point_logs l ON l.student_id=s.id {where_time}
+         LEFT JOIN point_logs l ON l.student_id=s.id AND 1=1 {where_time}
+         WHERE s.class_id = ?1
          GROUP BY s.id
          ORDER BY 6 DESC"
     );
     let mut stmt = conn.prepare(&sql).unwrap();
     let mut rows: Vec<ReportRow> = stmt
-        .query_map([], |r| {
+        .query_map(params![cid], |r| {
             let points: i32 = r.get(4)?;
             Ok(ReportRow {
                 student_id: r.get(0)?,
@@ -2278,17 +2797,23 @@ async fn api_report(
         .filter_map(|r| r.ok())
         .collect();
 
+    let where_time2 = match q.range.as_deref() {
+        Some("week") => "AND l.created_at >= datetime('now','-7 days','localtime')",
+        Some("month") => "AND l.created_at >= datetime('now','-30 days','localtime')",
+        _ => "",
+    };
     let sql2 = format!(
-        "SELECT student_id, rule_name, COUNT(*) c
+        "SELECT l.student_id, l.rule_name, COUNT(*) c
          FROM point_logs l
-         WHERE undone=0 AND delta>0 {where_time}
-         GROUP BY student_id, rule_name
-         ORDER BY student_id, c DESC"
+         WHERE l.undone=0 AND l.delta>0 {where_time2}
+           AND l.student_id IN (SELECT id FROM students WHERE class_id = ?1)
+         GROUP BY l.student_id, l.rule_name
+         ORDER BY l.student_id, c DESC"
     );
     let mut stmt2 = conn.prepare(&sql2).unwrap();
     let mut top_map: HashMap<i64, String> = HashMap::new();
     for item in stmt2
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .query_map(params![cid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
         .unwrap()
         .flatten()
     {
@@ -2304,19 +2829,56 @@ async fn api_update_pet(
     Path(id): Path<i64>,
     State(state): State<AppState>,
     Json(req): Json<PetUpdateReq>,
-) -> StatusCode {
+) -> Result<Json<Student>, StatusCode> {
     let conn = state.db.lock().unwrap();
+    let row: Option<(i32, i32, i64, String, String)> = conn
+        .query_row(
+            "SELECT points, pet_start_points, pet_cycle, pet_type, pet_name FROM students WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .ok();
+    let Some((points, start, cycle, cur_type, cur_name)) = row else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let mut pet_type = cur_type;
+    let mut pet_name = cur_name;
     if let Some(t) = req.pet_type {
         if !pets::exists(&t) {
-            return StatusCode::BAD_REQUEST;
+            return Err(StatusCode::BAD_REQUEST);
         }
-        conn.execute("UPDATE students SET pet_type=?1 WHERE id=?2", params![t, id]).ok();
+        pet_type = t;
     }
     if let Some(n) = req.pet_name {
-        let name: String = n.trim().chars().take(16).collect();
-        conn.execute("UPDATE students SET pet_name=?1 WHERE id=?2", params![name, id]).ok();
+        pet_name = n.trim().chars().take(16).collect();
     }
-    StatusCode::OK
+    let mut start_points = start;
+    let mut pet_cycle = cycle;
+    let th = level_thresholds(&conn);
+    if req.new_cycle.unwrap_or(false) {
+        // 先确保当前周期若已满级则已落毕业记录，再判断是否允许开启新一轮
+        badges::sync_student(&conn, id);
+        let graduated: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM graduations WHERE student_id=?1 AND cycle=?2",
+                params![id, cycle],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let reached = points - start >= th[7];
+        if graduated == 0 && !reached {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        start_points = points;
+        pet_cycle = cycle + 1;
+    }
+    conn.execute(
+        "UPDATE students SET pet_type=?1, pet_name=?2, pet_start_points=?3, pet_cycle=?4 WHERE id=?5",
+        params![pet_type, pet_name, start_points, pet_cycle, id],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    badges::sync_student(&conn, id);
+    student_by_id(&conn, id).map(Json).ok_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn api_pet_options() -> Json<serde_json::Value> {
@@ -2856,10 +3418,15 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/backup/import", post(api_backup_import))
         .route("/api/students", get(api_students).post(api_add_student))
         .route("/api/students/import", post(api_import_students))
-        .route("/api/students/:id", axum::routing::put(api_update_student).delete(api_delete_student))
+        .route("/api/students/:id", get(api_student_by_id).put(api_update_student).delete(api_delete_student))
         .route("/api/settings", get(api_get_settings))
         .route("/api/settings/class_name", post(api_set_class_name))
         .route("/api/settings/level_thresholds", post(api_set_level_thresholds))
+        .route("/api/settings/auto_lock", post(api_set_auto_lock))
+        .route("/api/classes", get(api_classes).post(api_add_class))
+        .route("/api/classes/:id/switch", post(api_switch_class))
+        .route("/api/classes/:id/rename", post(api_rename_class))
+        .route("/api/classes/:id", delete(api_delete_class))
         .route("/api/honor", get(api_honor))
         .route("/api/export/logs.csv", get(api_export_logs_csv))
         .route("/api/export/students.csv", get(api_export_students_csv))
@@ -2878,7 +3445,11 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/deleted_items/:id/restore", post(api_restore_deleted_item))
         .route("/api/logs", get(api_logs))
         .route("/api/logs/:id/undo", post(api_undo_log))
+        .route("/api/logs/batch_undo", post(api_batch_undo_logs))
+        .route("/api/logs/undo_latest", post(api_undo_latest_log))
         .route("/api/rewards", get(api_rewards).post(api_add_reward))
+        .route("/api/rewards/presets", get(api_reward_presets))
+        .route("/api/rewards/presets/import", post(api_import_reward_presets))
         .route("/api/rewards/:id", delete(api_delete_reward))
         .route("/api/rewards/:id/valid_days", post(api_update_reward_valid_days))
         .route("/api/redeem", post(api_redeem))

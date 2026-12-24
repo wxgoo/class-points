@@ -165,17 +165,66 @@
     }
   };
 
-  // ---------- 锁屏保护 ----------
+  // ---------- 班级切换（所有页面顶部导航共用） ----------
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  async function initClassSwitch() {
+    const nav = document.getElementById('cartoonNav');
+    if (!nav) return;
+    try {
+      const d = await (await fetch('/api/classes', { cache: 'no-store' })).json();
+      if (!d || !d.classes || !d.classes.length) return;
+      const sel = document.createElement('select');
+      sel.id = 'navClassSel';
+      sel.className = 'nav-class';
+      sel.title = '切换班级（各班名单与积分独立）';
+      sel.innerHTML = d.classes.map(function (c) {
+        return '<option value="' + c.id + '"' + (c.id === d.current_id ? ' selected' : '') + '>🏫 ' + escHtml(c.name) + '（' + c.student_count + '人）</option>';
+      }).join('') + '<option value="__new__">＋ 新建班级…</option>';
+      sel.addEventListener('change', async function () {
+        const cur = String(d.current_id);
+        if (sel.value === '__new__') {
+          const name = prompt('请输入新班级名称（如：五年级三班）');
+          if (!name || !name.trim()) { sel.value = cur; return; }
+          try {
+            const r = await fetch('/api/classes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
+            if (!r.ok) { alert('新建班级失败：名称已存在或不能为空'); sel.value = cur; return; }
+            const j = await r.json();
+            await fetch('/api/classes/' + j.id + '/switch', { method: 'POST' });
+            location.reload();
+          } catch (e) { alert('新建班级失败：' + e.message); sel.value = cur; }
+          return;
+        }
+        try {
+          const r = await fetch('/api/classes/' + sel.value + '/switch', { method: 'POST' });
+          if (r.ok) { location.reload(); } else { alert('切换班级失败'); sel.value = cur; }
+        } catch (e) { alert('切换班级失败：' + e.message); sel.value = cur; }
+      });
+      nav.insertBefore(sel, nav.firstChild);
+    } catch (e) {}
+  }
+
+  // ---------- 锁屏保护（手动 + 无操作自动锁屏） ----------
   const LOCK_TOKEN_KEY = 'cp_lock_token';
+  let lockHoldUntil = 0;
+  let autoLockMin = 0, idleTimer = null;
   function showLockMask() {
     const mask = document.getElementById('lockMask');
     if (mask) mask.style.display = 'flex';
     const pwd = document.getElementById('lockPwd');
-    if (pwd) { pwd.value = ''; setTimeout(function(){ pwd.focus(); }, 50); }
+    if (pwd) { pwd.value = ''; setTimeout(function () { pwd.focus(); }, 50); }
     const msg = document.getElementById('lockMsg');
     if (msg) msg.textContent = '';
   }
+  function hideLockMask() {
+    const mask = document.getElementById('lockMask');
+    if (mask) mask.style.display = 'none';
+  }
   window.showLock = async function () {
+    lockHoldUntil = Date.now() + 4000;
     try {
       await fetch('/api/lock', { method: 'POST' });
       try { sessionStorage.removeItem(LOCK_TOKEN_KEY); } catch (e) {}
@@ -186,7 +235,13 @@
     try {
       const r = await fetch('/api/lock/status', { cache: 'no-store' });
       const j = await r.json();
-      if (j.locked) showLockMask();
+      const mask = document.getElementById('lockMask');
+      if (j.locked) {
+        if (mask && mask.style.display !== 'flex') showLockMask();
+      } else if (mask && mask.style.display === 'flex' && Date.now() > lockHoldUntil) {
+        // 其他页面已解锁：同步隐藏遮罩
+        hideLockMask();
+      }
     } catch (e) {}
   };
   window.doUnlock = async function () {
@@ -207,13 +262,40 @@
       }
       const j = await r.json();
       try { sessionStorage.setItem(LOCK_TOKEN_KEY, j.token); } catch (e) {}
-      const mask = document.getElementById('lockMask');
-      if (mask) mask.style.display = 'none';
+      lockHoldUntil = 0;
+      hideLockMask();
       if (input) input.value = '';
+      scheduleIdle();
     } catch (e) {
       if (msg) msg.textContent = '解锁失败：' + e.message;
     }
   };
+
+  // 自动锁屏：无操作 N 分钟后自动上锁（0 = 关闭）
+  function scheduleIdle() {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    if (!autoLockMin) return;
+    idleTimer = setTimeout(async function () {
+      const mask = document.getElementById('lockMask');
+      if (mask && mask.style.display === 'flex') { scheduleIdle(); return; }
+      lockHoldUntil = Date.now() + 4000;
+      try {
+        await fetch('/api/lock', { method: 'POST' });
+        try { sessionStorage.removeItem(LOCK_TOKEN_KEY); } catch (e) {}
+      } catch (e) {}
+      showLockMask();
+      const msg = document.getElementById('lockMsg');
+      if (msg) msg.textContent = '已无操作 ' + autoLockMin + ' 分钟，自动锁屏';
+      scheduleIdle();
+    }, autoLockMin * 60000);
+  }
+  async function loadAutoLockSetting() {
+    try {
+      const s = await (await fetch('/api/settings', { cache: 'no-store' })).json();
+      autoLockMin = Number(s.auto_lock_minutes) || 0;
+      scheduleIdle();
+    } catch (e) {}
+  }
 
   document.addEventListener('DOMContentLoaded', function () {
     ['donateMask', 'upgradeMask'].forEach(function (id) {
@@ -244,8 +326,15 @@
         window.closeUpgrade();
       }
     });
+    // 任意操作重置自动锁屏计时
+    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
+      document.addEventListener(ev, function () { if (autoLockMin) scheduleIdle(); }, true);
+    });
+    initClassSwitch();
+    loadAutoLockSetting();
   });
 
   init();
   window.checkLockStatus();
+  setInterval(function () { window.checkLockStatus(); }, 8000);
 })();

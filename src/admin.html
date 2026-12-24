@@ -87,6 +87,20 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 .p-rule.have{opacity:.42;text-decoration:line-through}
 .pm-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;border-top:1px dashed #eee;padding-top:10px;flex-shrink:0}
 #presetTip{color:#ff6b9d;font-weight:bold;font-size:13px}
+/* 奖品图标与预设奖品库弹窗 */
+.rw-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px dashed #f0e6fa}
+.rw-icon{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:12px;background:#fff7fb;border:2px solid #ffd6e8;font-size:22px;flex-shrink:0}
+.rw-name{font-weight:bold;color:#4a3d5c}
+.rw-desc{font-size:12px;color:#8a7aa0;flex-basis:100%;margin-left:46px}
+.rw-meta{font-size:13px;color:#7a6a90}
+#rewardPresetMask{position:fixed;inset:0;z-index:9500;display:none;align-items:center;justify-content:center;background:rgba(40,25,70,.5);padding:16px}
+#rewardPresetMask .box{background:#fff;border:4px solid #ffd6e8;border-radius:24px;padding:18px 20px;max-width:780px;width:100%;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.25)}
+#rpCats{flex:1;min-height:0;overflow:auto;padding-right:4px}
+.preset-cat input[type=checkbox]{width:16px;height:16px;vertical-align:-3px;margin:0 4px 0 0}
+#rpTip{color:#ff6b9d;font-weight:bold;font-size:13px}
+.lg-check{width:15px;height:15px;vertical-align:-2px;cursor:pointer}
+.lg-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 8px;border-bottom:1px dashed #eee;font-size:13px;color:#5a3d7a}
+.lg-bulk button{font-size:13px;padding:6px 14px;margin:0}
 </style></head>
 <body>
 <div id="loginMask">
@@ -131,6 +145,7 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
     <input id="className" placeholder="如：五年级三班" style="width:180px">
     <button onclick="saveClassName()">保存班级名</button>
     <span id="classTip" style="color:#888;font-size:13px"></span>
+    <div class="sub" style="margin-top:4px">🏫 顶部导航左侧可切换 / 新建班级；各班名单、积分、记录与荣誉榜互相独立；规则与奖品为全校共用。</div>
   </div>
   <div class="toolbar">
     <label>排序：</label>
@@ -208,19 +223,29 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 </div>
 
 <div class="card">
-  <h2>🎁 奖品管理 <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（设置可兑换礼物；学生兑换与换头像在顶部「积分管理」页操作）</span></h2>
+  <h2>🎁 奖品管理 <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（带图标与说明；可一键从预设库按分类导入，学生兑换与换头像在顶部「积分管理」页操作）</span></h2>
+  <div class="toolbar">
+    <button onclick="openRewardPreset()">🎁 奖品预设库（按分类导入）</button>
+    <span class="sub" id="rewardSummary"></span>
+  </div>
   <div id="rewardList"></div>
-  <input id="wname" placeholder="奖品名">
-  <input id="wcost" type="number" placeholder="所需积分" value="10" style="width:90px">
-  <input id="wstock" type="number" placeholder="库存(-1不限)" value="-1" style="width:100px">
-  <input id="wdays" type="number" placeholder="有效天数" value="7" min="0" style="width:90px" title="兑换后奖品券有效天数，0 表示不限期">
-  <button onclick="addReward()">添加奖品</button>
+  <div style="margin-top:10px;border-top:2px dashed #eee;padding-top:10px">
+    <b>添加自定义奖品</b><br>
+    <input id="wicon" placeholder="图标" value="🎁" style="width:58px;text-align:center" title="奖品图标（emoji，如 🎫 🍭 🎬）">
+    <input id="wname" placeholder="奖品名">
+    <input id="wcost" type="number" placeholder="所需积分" value="10" style="width:90px">
+    <input id="wstock" type="number" placeholder="库存(-1不限)" value="-1" style="width:100px">
+    <input id="wdays" type="number" placeholder="有效天数" value="7" min="0" style="width:90px" title="兑换后奖品券有效天数，0 表示不限期">
+    <input id="wdesc" placeholder="说明（可选，如：凭券可免写一次作业）" style="width:230px">
+    <button onclick="addReward()">添加奖品</button>
+  </div>
 </div>
 
 <div class="card">
   <h2>积分变动记录（可撤销） <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（给学生加分/扣分的记录，撤销会回滚该笔积分；删除规则或奖品请到下方回收站恢复）</span></h2>
   <div style="margin-bottom:8px">
     <button onclick="openLogDrawer()">📋 打开记录侧滑抽屉（筛选 / 导出）</button>
+    <button class="plain" onclick="undoLatest()" title="撤回最近一次加分/扣分；同一批次的记录会一并撤回">↩ 撤回上一次操作</button>
     <button class="export" onclick="exportLogsCsv()">⬇ 导出记录 CSV</button>
   </div>
   <div id="logList"></div>
@@ -264,6 +289,21 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
   <button onclick="saveLockSettings()">保存锁屏设置</button>
   <span id="lockTip" style="color:#ff6b9d;font-weight:bold"></span>
   <div style="font-size:12px;color:#8a7aa0;margin-top:6px">解锁时「锁屏密码 / 安全码 / 管理密码」任一正确即可；管理密码也可直接解锁，防止忘记。</div>
+  <div style="border-top:1px dashed #ffd6e0;margin:12px 0"></div>
+  <div>
+    <b>⏱ 自动锁屏</b>
+    <select id="autoLockSel" style="margin:0 6px" onchange="saveAutoLock()">
+      <option value="0">关闭（仅手动锁屏）</option>
+      <option value="1">1 分钟无操作</option>
+      <option value="3">3 分钟无操作</option>
+      <option value="5">5 分钟无操作</option>
+      <option value="10">10 分钟无操作</option>
+      <option value="15">15 分钟无操作</option>
+      <option value="30">30 分钟无操作</option>
+    </select>
+    <span id="autoLockTip" style="color:#ff6b9d;font-weight:bold"></span>
+    <div style="font-size:12px;color:#8a7aa0;margin-top:6px">开启后，所有页面在无人操作达到设定时间后会自动锁屏（任意页面解锁后其余页面同步解除），适合上课时离开讲台。</div>
+  </div>
 </div>
 
 <div class="card">
@@ -321,9 +361,28 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
     <button class="plain" onclick="resetDrawerFilters()">重置</button>
     <button class="export" onclick="exportLogsCsv()">⬇ 导出 CSV</button>
   </div>
+  <div class="lg-bulk">
+    <label><input type="checkbox" id="lgAll" class="lg-check" onchange="toggleLgAll(this.checked)"> 全选当前有效记录</label>
+    <button class="danger" type="button" onclick="batchUndo()">↩ 批量撤回所选</button>
+    <span class="sub" id="lgPicked">已选 0 条</span>
+  </div>
   <div class="drawer-count" id="lgCount"></div>
   <div class="drawer-body" id="lgList"></div>
 </aside>
+
+<!-- 奖品预设库弹窗 -->
+<div id="rewardPresetMask" onclick="if(event.target===this)closeRewardPreset()">
+  <div class="box">
+    <div class="pm-head"><b>🎁 奖品预设库</b><span class="sub" id="rpSub"></span></div>
+    <div id="rpCats"></div>
+    <div class="pm-foot">
+      <button type="button" class="plain" onclick="rpSelectAll()">全选可导入分类</button>
+      <button type="button" onclick="importRewardPresets()">导入所选分类</button>
+      <button type="button" class="plain" onclick="closeRewardPreset()">关闭</button>
+      <span id="rpTip"></span>
+    </div>
+  </div>
+</div>
 
 <script>
 // ---------- 登录鉴权 ----------
@@ -459,7 +518,7 @@ async function loadStudents(){
       <td><input id="no_${s.id}" value="${esc(s.student_no)}" style="width:120px"></td>
       <td><input id="g_${s.id}" value="${esc(s.group_name)}" style="width:100px"></td>
       <td>${s.points}</td>
-      <td style="font-size:12px;color:#5a3d7a">${esc(s.pet.pet_name||'')||'我的宠物'}<br><span style="color:#9b8db0">Lv.${s.pet.level} · ${Math.round(s.pet.progress*100)}%</span></td>
+      <td style="font-size:12px;color:#5a3d7a">${esc(s.pet.pet_name||'')||'我的宠物'}${s.grad_count>0?' 🎓×'+s.grad_count:''}<br><span style="color:#9b8db0">Lv.${s.pet.level} · ${Math.round(s.pet.progress*100)}%</span></td>
       <td><button onclick="saveStudent(${s.id})">保存</button><button onclick="delStudent(${s.id})">删除</button></td>
     </tr>`).join('')+'</table>'
   ):'<p style="color:#888">名单为空，请在下方添加或批量导入。</p>';
@@ -667,14 +726,38 @@ async function delRule(id){
 }
 async function loadRewards(){
   const list=await (await apiFetch('/api/rewards')).json();
-  document.getElementById('rewardList').innerHTML=list.length?list.map(r=>`<div>${esc(r.name)}（${r.cost}分，${r.stock>=0?'库存'+r.stock:'不限'}，${r.valid_days>0?r.valid_days+'天有效':'不限期'}）
-    <input type="number" id="vd${r.id}" value="${r.valid_days}" min="0" style="width:62px" title="有效天数，0 表示不限期">
+  const box=document.getElementById('rewardList');
+  const sum=document.getElementById('rewardSummary');
+  if(!list.length){
+    box.innerHTML='<div style="color:#888">暂无奖品，可点击上方「🎁 奖品预设库」一键导入，或在下方添加</div>';
+    if(sum)sum.textContent='';
+    return;
+  }
+  box.innerHTML=list.map(r=>`<div class="rw-item">
+    <span class="rw-icon" title="图标">${esc(r.icon||'🎁')}</span>
+    <span class="rw-name">${esc(r.name)}</span>
+    <span class="rw-meta">${r.cost} 分 · ${r.stock>=0?'库存 '+r.stock:'不限库存'} · ${r.valid_days>0?r.valid_days+' 天有效':'不限期'}</span>
+    <input type="number" id="vd${r.id}" value="${r.valid_days}" min="0" style="width:62px;margin:0 0 0 auto" title="有效天数，0 表示不限期">
     <button onclick="setValidDays(${r.id})">改天数</button>
-    <button onclick="delReward(${r.id})">删除</button></div>`).join(''):'<div style="color:#888">暂无奖品，请在下方添加</div>';
+    <button onclick="delReward(${r.id})">删除</button>
+    ${r.desc?`<div class="rw-desc">${esc(r.desc)}</div>`:''}
+  </div>`).join('');
+  if(sum)sum.textContent=`当前共 ${list.length} 个奖品`;
 }
 async function addReward(){
-  await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('wname').value,cost:+document.getElementById('wcost').value,stock:+document.getElementById('wstock').value,valid_days:+document.getElementById('wdays').value})});
+  const name=document.getElementById('wname').value.trim();
+  if(!name)return alert('请填写奖品名');
+  const r=await apiFetch('/api/rewards',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    name,
+    cost:+document.getElementById('wcost').value,
+    stock:+document.getElementById('wstock').value,
+    valid_days:+document.getElementById('wdays').value,
+    icon:document.getElementById('wicon').value.trim(),
+    desc:document.getElementById('wdesc').value.trim()
+  })});
+  if(!r.ok){alert('添加失败');return;}
   document.getElementById('wname').value='';
+  document.getElementById('wdesc').value='';
   loadRewards();
 }
 async function setValidDays(id){
@@ -686,6 +769,46 @@ async function delReward(id){
   if(!confirm('确定删除该奖品？已兑换记录不受影响，删除后可在「回收站」一键恢复。'))return;
   await apiFetch('/api/rewards/'+id,{method:'DELETE'});
   loadRewards();loadDeleted();
+}
+// ---------- 奖品预设库弹窗 ----------
+let rpCatalog=null;
+async function openRewardPreset(){
+  try{
+    rpCatalog=await (await apiFetch('/api/rewards/presets')).json();
+    document.getElementById('rpTip').textContent='';
+    renderRewardPreset();
+    document.getElementById('rewardPresetMask').style.display='flex';
+  }catch(e){alert('读取奖品预设库失败：'+e.message);}
+}
+function closeRewardPreset(){document.getElementById('rewardPresetMask').style.display='none';}
+function renderRewardPreset(){
+  if(!rpCatalog)return;
+  let missingAll=0;
+  const html=(rpCatalog.categories||[]).map(cat=>{
+    const miss=cat.rewards.filter(r=>!r.exists).length;
+    missingAll+=miss;
+    const chips=cat.rewards.map(r=>`<span class="p-rule${r.exists?' have':''}" title="${esc(r.desc)}"><b>${esc(r.icon)} ${esc(r.name)}</b> · ${r.cost}分</span>`).join('');
+    return `<div class="preset-cat">
+      <label><input type="checkbox" class="rp-chk" value="${esc(cat.name)}" ${miss>0?'checked':'disabled'}> ${esc(cat.name)} <span class="sub">${cat.count} 个 · 已有 ${cat.count-miss} · 可导入 ${miss}</span></label>
+      <div class="p-list">${chips}</div>
+    </div>`;
+  }).join('');
+  document.getElementById('rpSub').textContent=`共 ${rpCatalog.total||0} 个带图标的预设奖品；当前可导入 ${missingAll} 个（灰色为已存在，导入时自动跳过）`;
+  document.getElementById('rpCats').innerHTML=html;
+}
+function rpSelectAll(){document.querySelectorAll('.rp-chk').forEach(e=>{if(!e.disabled)e.checked=true;});}
+async function importRewardPresets(){
+  const cats=[...document.querySelectorAll('.rp-chk:checked')].map(e=>e.value);
+  const tip=document.getElementById('rpTip');
+  if(!cats.length){tip.textContent='请先勾选要导入的分类';return;}
+  try{
+    const r=await apiFetch('/api/rewards/presets/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({categories:cats})});
+    const d=await r.json();
+    tip.textContent=`已导入 ${d.added} 个`+(d.skipped?`，跳过已存在 ${d.skipped} 个`:'');
+    await loadRewards();
+    rpCatalog=await (await apiFetch('/api/rewards/presets')).json();
+    renderRewardPreset();
+  }catch(e){tip.textContent='导入失败：'+e.message;}
 }
 async function loadDeleted(){
   const list=await (await apiFetch('/api/deleted_items')).json();
@@ -710,6 +833,42 @@ async function undoLog(id){
   loadLogs();loadStudents();
   if(document.getElementById('logDrawer').classList.contains('open'))loadDrawerLogs();
   alert('已撤销，该笔积分已自动回滚。');
+}
+/// 撤回上一次操作（同一批次的记录一并回滚）
+async function undoLatest(){
+  if(!confirm('撤回最近一次加分 / 扣分操作？同一批次的记录会一并撤回，学生积分自动回滚。'))return;
+  try{
+    const r=await apiFetch('/api/logs/undo_latest',{method:'POST'});
+    const d=await r.json();
+    if(!d.count){alert('当前没有可撤回的记录');return;}
+    alert('已撤回 '+d.count+' 条记录，积分已回滚。');
+    loadLogs();loadStudents();
+    if(document.getElementById('logDrawer').classList.contains('open'))loadDrawerLogs();
+  }catch(e){alert('撤回失败：'+e.message);}
+}
+/// 批量撤回抽屉里勾选的记录
+async function batchUndo(){
+  const ids=[...document.querySelectorAll('.lg-row:checked')].map(e=>+e.value);
+  if(!ids.length)return alert('请先勾选要撤回的记录');
+  if(!confirm('确定撤回选中的 '+ids.length+' 条记录？对应学生的积分会自动回滚。'))return;
+  try{
+    const r=await apiFetch('/api/logs/batch_undo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
+    if(!r.ok){alert('批量撤回失败');return;}
+    const d=await r.json();
+    alert('已撤回 '+d.count+' 条记录，积分已回滚。');
+    loadLogs();loadStudents();loadDrawerLogs();
+  }catch(e){alert('批量撤回失败：'+e.message);}
+}
+function toggleLgAll(checked){
+  document.querySelectorAll('.lg-row').forEach(e=>e.checked=checked);
+  const top=document.getElementById('lgAll'); if(top)top.checked=checked;
+  updateLgPicked();
+}
+function updateLgPicked(){
+  const n=document.querySelectorAll('.lg-row:checked').length;
+  const el=document.getElementById('lgPicked'); if(el)el.textContent='已选 '+n+' 条';
+  const rows=document.querySelectorAll('.lg-row');
+  const top=document.getElementById('lgAll'); if(top)top.checked=rows.length>0&&n===rows.length;
 }
 
 // ---------- 记录侧滑抽屉 ----------
@@ -741,9 +900,13 @@ async function loadDrawerLogs(){
     const r=await apiFetch('/api/logs?'+p.toString());
     const logs=await r.json();
     document.getElementById('lgCount').textContent='共 '+logs.length+' 条（抽屉最多显示 500 条；导出 CSV 会导出全部匹配记录）';
-    document.getElementById('lgList').innerHTML=logs.length?'<table><tr><th>时间</th><th>学生</th><th>操作人</th><th>项目</th><th>分值</th><th>备注</th><th>操作</th></tr>'+
-      logs.map(l=>`<tr><td>${l.created_at}</td><td>${esc(l.student_name)}</td><td>${esc(l.operator)||'-'}</td><td>${esc(l.rule_name)}</td><td style="font-weight:bold;color:${l.delta>=0?'#2e8b47':'#d94a4a'}">${l.delta>0?'+':''}${l.delta}</td><td>${esc(l.note)}</td><td>${l.undone?'已撤销':'<button onclick="undoLog('+l.id+')">撤销</button>'}</td></tr>`).join('')+'</table>'
+    const valid=logs.filter(l=>!l.undone).length;
+    document.getElementById('lgList').innerHTML=logs.length?'<table><tr><th style="width:26px"></th><th>时间</th><th>学生</th><th>操作人</th><th>项目</th><th>分值</th><th>备注</th><th>操作</th></tr>'+
+      logs.map(l=>`<tr><td>${l.undone?'':'<input type="checkbox" class="lg-check lg-row" value="'+l.id+'" onchange="updateLgPicked()">'}</td><td>${l.created_at}</td><td>${esc(l.student_name)}</td><td>${esc(l.operator)||'-'}</td><td>${esc(l.rule_name)}</td><td style="font-weight:bold;color:${l.delta>=0?'#2e8b47':'#d94a4a'}">${l.delta>0?'+':''}${l.delta}</td><td>${esc(l.note)}</td><td>${l.undone?'已撤销':'<button onclick="undoLog('+l.id+')">撤销</button>'}</td></tr>`).join('')+'</table>'
       :'<div style="color:#888;padding:24px;text-align:center">没有符合条件的记录</div>';
+    document.getElementById('lgCount').textContent+='；其中有效 '+valid+' 条可勾选撤回';
+    const top=document.getElementById('lgAll'); if(top)top.checked=false;
+    updateLgPicked();
   }catch(e){ console.error(e); }
 }
 async function exportLogsCsv(){
@@ -757,8 +920,30 @@ async function exportLogsCsv(){
     setTimeout(()=>URL.revokeObjectURL(a.href),3000);
   }catch(e){alert('导出失败：'+e.message);}
 }
-document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeLogDrawer(); });
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape')return;
+  closeLogDrawer();
+  const rpm=document.getElementById('rewardPresetMask');
+  if(rpm && rpm.style.display==='flex')closeRewardPreset();
+});
 
+// ---------- 自动锁屏设置 ----------
+async function loadAutoLock(){
+  try{
+    const d=await (await apiFetch('/api/settings')).json();
+    const sel=document.getElementById('autoLockSel'); if(!sel)return;
+    const v=String(d.auto_lock_minutes||0);
+    sel.value=[...sel.options].some(o=>o.value===v)?v:'0';
+  }catch(e){}
+}
+async function saveAutoLock(){
+  const sel=document.getElementById('autoLockSel');
+  const tip=document.getElementById('autoLockTip');
+  const minutes=+sel.value;
+  const r=await apiFetch('/api/settings/auto_lock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({minutes})});
+  if(r.ok){tip.textContent=minutes?('已开启：'+minutes+' 分钟无操作自动锁屏 ✓'):'已关闭自动锁屏 ✓';setTimeout(()=>tip.textContent='',2500);}
+  else tip.textContent='保存失败';
+}
 // ---------- 成长阶段阈值 ----------
 let defaultTh=[0,10,30,60,100,150,200,300];
 function renderThresholdInputs(vals){
@@ -845,7 +1030,7 @@ async function importBackup(input){
   input.value='';
 }
 function loadAll(){
-  loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();
+  loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();loadAutoLock();
   if(location.hash==='#logs') setTimeout(openLogDrawer,400);
   if(!batchPetCatalog){
     fetch('/api/pet_options').then(r=>r.json()).then(d=>{

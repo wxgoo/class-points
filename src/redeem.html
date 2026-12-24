@@ -45,10 +45,14 @@ h2{color:#ff6b9d;margin:0}
 .remind b{color:#d62828}
 .panel-title{font-size:17px;font-weight:bold;color:#5a3d7a;margin:0 0 10px}
 .rewards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:20px}
-.gift{background:#fff;border:3px solid #ffd6e8;border-radius:18px;padding:10px 16px;min-width:140px;box-shadow:0 5px 0 rgba(0,0,0,.06);text-align:center}
-.gift .g-name{font-weight:bold;color:#4a3b6b;font-size:16px}
+.gift{background:#fff;border:3px solid #ffd6e8;border-radius:18px;padding:10px 16px;min-width:140px;max-width:220px;box-shadow:0 5px 0 rgba(0,0,0,.06);text-align:center}
+.gift .g-icon{font-size:30px;line-height:1.15}
+.gift .g-name{font-weight:bold;color:#4a3b6b;font-size:15px}
 .gift .g-cost{color:#ff6b9d;font-weight:bold;font-size:14px;margin-top:4px}
 .gift .g-stock{color:#9b8db0;font-size:12px;margin-top:2px}
+.gift .g-desc{color:#8a7aa0;font-size:11.5px;line-height:1.5;margin-top:4px}
+.adopt-new{background:#eefaf0;border:2px solid #b7e4c7;border-radius:14px;padding:8px 12px;margin-bottom:10px;font-size:13px;color:#206b36;text-align:left;line-height:1.6}
+.adopt-new input{vertical-align:-2px;margin-right:4px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
 .stu{background:#fff;border:4px solid #fff;border-radius:22px;padding:14px;box-shadow:0 8px 0 rgba(0,0,0,.08),0 14px 26px rgba(0,0,0,.08);display:flex;flex-direction:column;gap:8px}
 .stu-top{display:flex;align-items:center;gap:12px}
@@ -144,6 +148,9 @@ h2{color:#ff6b9d;margin:0}
     <h3>🐾 领养宠物 / 更换宠物</h3>
     <div class="who" id="adoptWho"></div>
     <div class="adopt-current" id="adoptCurrent"></div>
+    <div class="adopt-new" id="adoptNewBox" style="display:none">
+      <label><input type="checkbox" id="adoptNewCycle" checked> <b>🎓 开启新一轮成长</b>：新宠物从 Lv.1 蛋重新成长，再毕业可再得一枚毕业徽章（已获徽章与历次毕业记录全部保留）</label>
+    </div>
     <div class="adopt-cats" id="adoptCats"></div>
     <div class="adopt-grid" id="adoptGrid"></div>
     <div class="adopt-foot">
@@ -165,7 +172,7 @@ const PRESETS=[
   {url:'/static/avatars/default.png',label:'默认'}
 ];
 let students=[], rewards=[], active=[], avatarStudent=null;
-let petCatalog=null, adoptStudent=null, adoptType='', adoptCat='全部';
+let petCatalog=null, adoptStudent=null, adoptType='', adoptCat='全部', adoptCanNew=false;
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function todayLocal(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 let toastTimer=null;
@@ -207,11 +214,13 @@ function renderReminders(){
 }
 function renderRewards(){
   const el=document.getElementById('rewards');
-  if(!rewards.length){el.innerHTML='<div class="empty">还没有奖品，请在管理后台「奖品管理」添加</div>';return;}
+  if(!rewards.length){el.innerHTML='<div class="empty">还没有奖品，请在管理后台「奖品管理」添加或导入预设奖品</div>';return;}
   el.innerHTML=rewards.map(r=>`<div class="gift">
-    <div class="g-name">🎁 ${esc(r.name)}</div>
+    <div class="g-icon">${esc(r.icon||'🎁')}</div>
+    <div class="g-name">${esc(r.name)}</div>
     <div class="g-cost">${r.cost} 分</div>
     <div class="g-stock">${r.stock<0?'库存不限':'剩余 '+r.stock} · ${r.valid_days>0?r.valid_days+'天有效':'不限期'}</div>
+    ${r.desc?`<div class="g-desc">${esc(r.desc)}</div>`:''}
   </div>`).join('');
 }
 function renderStudents(){
@@ -246,7 +255,7 @@ function renderStudents(){
     }).join(''):'<span class="sub">暂无已兑换奖品</span>';
     const btns=rewards.map(r=>{
       const ok=s.available_points>=r.cost && r.stock!==0;
-      return `<button class="gbtn small" ${ok?'':'disabled'} onclick="redeem(${s.id},${r.id})">${esc(r.name)} · ${r.cost}分</button>`;
+      return `<button class="gbtn small" ${ok?'':'disabled'} onclick="redeem(${s.id},${r.id})">${esc(r.icon||'🎁')} ${esc(r.name)} · ${r.cost}分</button>`;
     }).join('');
     return `<div class="stu">
       <div class="stu-top">
@@ -265,7 +274,7 @@ function renderStudents(){
         <div class="pet-info">
           <div class="pet-title">${esc(s.pet.pet_name || petTypeName(s.pet.pet_type))} <b>Lv.${s.pet.level}</b></div>
           <div class="pet-bar"><div style="width:${Math.round((s.pet.progress||0)*100)}%"></div></div>
-          <div class="pet-sub">${s.pet.level>=8?'🎓 已满级':'距下一级 '+Math.max(0,s.pet.next_threshold-s.points)+' 分'} · ${esc(petTypeName(s.pet.pet_type))}</div>
+          <div class="pet-sub">${s.pet.level>=8?'🎓 已满级 · 可再领养新伙伴':(s.grad_count>0?'🎓 已毕业 '+s.grad_count+' 次 · 距下一级 '+Math.max(0,s.pet.next_threshold-s.cycle_points)+' 分':'距下一级 '+Math.max(0,s.pet.next_threshold-s.cycle_points)+' 分')} · ${esc(petTypeName(s.pet.pet_type))}</div>
         </div>
         <button class="adopt-btn" type="button" onclick="event.stopPropagation();openAdopt(${s.id})">🐾 领养</button>
       </div>
@@ -322,6 +331,10 @@ async function openAdopt(sid){
   const s=students.find(x=>x.id===sid); if(!s)return;
   await ensureCatalog();
   adoptStudent=s; adoptType=s.pet.pet_type||'cat'; adoptCat='全部';
+  adoptCanNew=!!(s.cycle_graduated || s.pet.level>=8);
+  const nb=document.getElementById('adoptNewBox');
+  if(nb)nb.style.display=adoptCanNew?'block':'none';
+  const cb=document.getElementById('adoptNewCycle'); if(cb)cb.checked=true;
   document.getElementById('adoptDlg').style.display='flex';
   document.getElementById('adoptName').value=s.pet.pet_name||'';
   renderAdopt();
@@ -335,7 +348,8 @@ function renderAdopt(){
   document.getElementById('adoptCurrent').innerHTML=
     `<div class="adopt-preview">${cur.adult||cur.preview}</div>
      <div><b>${cur.emoji||''} ${cur.name}</b> · ${cur.category}<br>
-     <span>当前等级 Lv.${s.pet.level}，成长进度 ${pct}%（${s.points} 分）</span><br>
+     <span>当前等级 Lv.${s.pet.level}，本轮成长进度 ${pct}%（本轮 ${s.cycle_points} 分 / 总积分 ${s.points} 分）</span><br>
+     ${s.grad_count>0?`<span>🎓 已累计毕业 ${s.grad_count} 次${s.cycle_graduated?'（当前宠物已满级，可开启新一轮成长）':''}</span><br>`:''}
      <span>Lv.1 蛋 → Lv.2-3 幼年 → Lv.4-5 少年 → Lv.6-8 成年 / 满级毕业</span></div>`;
   const cats=['全部'].concat(petCatalog.categories||[]);
   document.getElementById('adoptCats').innerHTML=cats.map(c=>
@@ -350,8 +364,13 @@ async function confirmAdopt(){
   if(!adoptStudent)return;
   const s=adoptStudent;
   const pet_name=document.getElementById('adoptName').value.trim();
-  const res=await fetch('/api/students/'+s.id+'/pet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pet_type:adoptType,pet_name})});
-  if(res.ok){ toast('✓ '+s.name+' 已领养「'+petTypeName(adoptType)+'」'); closeAdopt(); await loadAll(); }
+  const cb=document.getElementById('adoptNewCycle');
+  const new_cycle=adoptCanNew && cb && cb.checked;
+  const res=await fetch('/api/students/'+s.id+'/pet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pet_type:adoptType,pet_name,new_cycle})});
+  if(res.ok){
+    toast(new_cycle?('✓ '+s.name+' 已领养「'+petTypeName(adoptType)+'」，开启新一轮成长'):('✓ '+s.name+' 已领养「'+petTypeName(adoptType)+'」'));
+    closeAdopt(); await loadAll();
+  }
   else toast('✗ 领养失败，请重试');
 }
 document.getElementById('adoptDlg').addEventListener('click',e=>{if(e.target.id==='adoptDlg')closeAdopt();});

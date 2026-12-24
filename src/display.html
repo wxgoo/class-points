@@ -219,7 +219,7 @@ function renderHonor(){
         <div class="pet-name">${s.pet_name||'我的宠物'} Lv.${s.level}</div>
         <div class="progress"><div class="progress-bar" style="width:${s.level>=8?100:pct}%"></div></div>
       </div>
-      ${s.graduated?`<div class="grad-tag">🎓 毕业徽章 · ${String(s.graduated_at||'').slice(0,10)}</div>`:''}
+      ${s.graduated?`<div class="grad-tag">🎓 毕业徽章${s.grad_count>1?' ×'+s.grad_count:''} · ${String(s.graduated_at||'').slice(0,10)}${s.cycle_graduated?' · 本轮已满级':' · 新一轮成长中'}</div>`:''}
       <div class="honor-badges">${bs||'<span class="honor-sub" style="font-size:12px;color:#9b8db0">继续加油，徽章等你点亮</span>'}</div>
       <div class="badge">${s.rank_title}</div>
     </div>`;
@@ -227,7 +227,7 @@ function renderHonor(){
   const totalBadges=all.reduce((a,s)=>a+(s.badges||[]).length,0);
   document.getElementById('content').innerHTML=
     `<div class="honor-filters">${chips}</div>
-     <div class="honor-summary">🏅 共 ${all.length} 位同学 · 已颁发 ${totalBadges} 枚徽章 · 🎓 已毕业 ${grad.length} 人</div>
+     <div class="honor-summary">🏅 共 ${all.length} 位同学 · 已颁发 ${totalBadges} 枚徽章 · 🎓 已毕业 ${grad.length} 人（累计 ${all.reduce((a,s)=>a+(s.grad_count||0),0)} 次）</div>
      <div class="grid">${cards.join('')||'<div style="grid-column:1/-1;color:#9b8db0;text-align:center;padding:24px">这一栏还没有同学达成，继续加油！</div>'}</div>`;
   fitGrid();
 }
@@ -244,7 +244,7 @@ function card(s,rank,val){
       <div class="pet-wrap">${p.svg}</div>
       <div class="pet-name">${p.pet_name||'我的宠物'} Lv.${p.level}</div>
       <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
-      <div class="pet-next">${p.level>=8?'🎓 已满级 · 毕业徽章':'距下一级 '+Math.max(0,p.next_threshold - s.points)+' 分'}</div>
+      <div class="pet-next">${p.level>=8?'🎓 已满级 · 毕业徽章':(s.grad_count>0?'🎓 已毕业 '+s.grad_count+' 次 · 距下一级 '+Math.max(0,p.next_threshold - s.cycle_points)+' 分':'距下一级 '+Math.max(0,p.next_threshold - s.cycle_points)+' 分')}</div>
     </div>
     <div class="meta">总分 ${s.points} · 可用 ${s.available_points}</div>
     <div class="badge">${s.rank_title}</div>
