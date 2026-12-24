@@ -101,6 +101,12 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 .lg-check{width:15px;height:15px;vertical-align:-2px;cursor:pointer}
 .lg-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 8px;border-bottom:1px dashed #eee;font-size:13px;color:#5a3d7a}
 .lg-bulk button{font-size:13px;padding:6px 14px;margin:0}
+.cls-box{margin-top:10px;padding:10px 12px;background:#faf6ff;border:1px dashed #e0d0f5;border-radius:12px;font-size:13px}
+.cls-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;background:#fff;border:1px solid #f0e6fa;margin-top:6px}
+.cls-row.cur{background:#fff6fb;border-color:#ffd6e8}
+.cls-name{font-weight:bold;color:#4a3d5c}
+.cls-ops{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cls-ops button{font-size:12px;padding:4px 10px;margin:0}
 </style></head>
 <body>
 <div id="loginMask">
@@ -146,6 +152,11 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
     <button onclick="saveClassName()">保存班级名</button>
     <span id="classTip" style="color:#888;font-size:13px"></span>
     <div class="sub" style="margin-top:4px">🏫 顶部导航左侧可切换 / 新建班级；各班名单、积分、记录与荣誉榜互相独立；规则与奖品为全校共用。</div>
+    <div class="cls-box">
+      <b>📋 全部班级</b>
+      <span class="sub">切换 / 重命名 / 删除；删除的班级会连同学生、积分、兑换、徽章与毕业记录存入「回收站」，可一键恢复</span>
+      <div id="classList" style="margin-top:6px"></div>
+    </div>
   </div>
   <div class="toolbar">
     <label>排序：</label>
@@ -569,8 +580,59 @@ async function loadClassName(){
 async function saveClassName(){
   const v=document.getElementById('className').value.trim();
   if(!v)return alert('班级名不能为空');
-  await apiFetch('/api/settings/class_name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_name:v})});
+  const r=await apiFetch('/api/settings/class_name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({class_name:v})});
+  if(!r.ok){alert('保存失败：班级名可能与其他班级重复');return;}
   const tip=document.getElementById('classTip'); tip.textContent='已保存 ✓'; setTimeout(()=>tip.textContent='',2000);
+  loadClasses();
+}
+// ---------- 班级列表：切换 / 重命名 / 删除（删除进回收站可恢复） ----------
+let classCache=[],classCurId=0;
+function classById(id){return classCache.find(c=>c.id===id)||{};}
+async function loadClasses(){
+  try{
+    const d=await (await apiFetch('/api/classes')).json();
+    classCache=d.classes||[];
+    const cur=d.current_id; classCurId=cur;
+    const el=document.getElementById('classList'); if(!el)return;
+    el.innerHTML=classCache.map(c=>`<div class="cls-row${c.id===cur?' cur':''}">
+      <span class="cls-name">${c.id===cur?'✅ ':''}${esc(c.name)}</span>
+      <span class="sub">${c.student_count} 名学生</span>
+      <span class="cls-ops">
+        ${c.id===cur?'<span class="sub">当前班级</span>':`<button class="plain" onclick="switchClass(${c.id})">切换</button>`}
+        <button class="plain" onclick="renameClassPrompt(${c.id})">重命名</button>
+        <button class="danger" onclick="deleteClass(${c.id})">删除</button>
+      </span>
+    </div>`).join('');
+  }catch(e){}
+}
+async function switchClass(id){
+  const c=classById(id);
+  if(!confirm('切换到班级「'+(c.name||'')+'」？切换后大屏与后台将显示该班的学生与积分。'))return;
+  const r=await apiFetch('/api/classes/'+id+'/switch',{method:'POST'});
+  if(!r.ok){alert('切换失败');return;}
+  location.reload();
+}
+async function renameClassPrompt(id){
+  const c=classById(id);
+  const v=prompt('重命名班级「'+(c.name||'')+'」为：',c.name||'');
+  if(v===null)return;
+  const name=v.trim(); if(!name||name===c.name)return;
+  const r=await apiFetch('/api/classes/'+id+'/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+  if(!r.ok){alert('重命名失败：名称为空或与其他班级重名');return;}
+  await loadClasses(); await loadClassName();
+}
+async function deleteClass(id){
+  const c=classById(id);
+  if(classCache.length<=1){alert('至少需要保留一个班级，无法删除最后一个班级。');return;}
+  const msg=c.student_count>0
+    ? '确定删除班级「'+c.name+'」（'+c.student_count+' 名学生）？\n\n该班学生的名单、积分记录、兑换记录、徽章与毕业记录会一并存入「回收站」，可随时在回收站一键恢复。'
+    : '确定删除空班级「'+c.name+'」？\n\n删除后可在「回收站」一键恢复。';
+  if(!confirm(msg))return;
+  const r=await apiFetch('/api/classes/'+id,{method:'DELETE'});
+  if(!r.ok){alert('删除失败'+(r.status===400?'：至少需要保留一个班级':''));return;}
+  if(id===classCurId){location.reload();return;}
+  alert('已删除班级「'+c.name+'」，可在「回收站」一键恢复。');
+  loadClasses(); loadDeleted(); loadStudents(); loadLogs(); loadClassName();
 }
 async function addStudent(){
   const name=document.getElementById('newName').value.trim();
@@ -812,15 +874,17 @@ async function importRewardPresets(){
 }
 async function loadDeleted(){
   const list=await (await apiFetch('/api/deleted_items')).json();
-  const kindName={rule:'积分规则',reward:'奖品',student:'学生（含积分/兑换记录）',snapshot:'名单覆盖快照'};
+  const kindName={rule:'积分规则',reward:'奖品',student:'学生（含积分/兑换记录）',snapshot:'名单覆盖快照',class:'班级（含名单/积分/兑换/徽章）'};
   document.getElementById('deletedList').innerHTML=list.length
     ? '<table><tr><th>删除时间</th><th>类型</th><th>名称</th><th>操作</th></tr>'+list.map(d=>`<tr><td>${d.deleted_at}</td><td>${kindName[d.kind]||d.kind}</td><td>${esc(d.name)}</td><td><button onclick="restoreDeleted(${d.id},'${d.kind}')">恢复</button></td></tr>`).join('')+'</table>'
     : '<div style="color:#888">回收站为空（删除的规则、奖品、学生或覆盖前的名单会显示在这里）</div>';
 }
 async function restoreDeleted(id,kind){
   if(kind==='snapshot' && !confirm('恢复该快照会用删除前的名单覆盖当前名单及积分/兑换记录，确定恢复？'))return;
-  await apiFetch('/api/deleted_items/'+id+'/restore',{method:'POST'});
-  loadDeleted();loadStudents();loadRules();loadRewards();loadLogs();loadRedemptions();
+  if(kind==='class' && !confirm('恢复该班级及其全部学生、积分记录、兑换记录、徽章与毕业记录？恢复后可在顶部导航或班级列表切换到该班。'))return;
+  const r=await apiFetch('/api/deleted_items/'+id+'/restore',{method:'POST'});
+  if(!r.ok){alert('恢复失败');return;}
+  loadDeleted();loadStudents();loadRules();loadRewards();loadLogs();loadRedemptions();loadClasses();
   alert('已恢复 ✓');
 }
 async function loadLogs(){
@@ -1030,7 +1094,7 @@ async function importBackup(input){
   input.value='';
 }
 function loadAll(){
-  loadStudents();loadClassName();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();loadAutoLock();
+  loadStudents();loadClassName();loadClasses();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();loadAutoLock();
   if(location.hash==='#logs') setTimeout(openLogDrawer,400);
   if(!batchPetCatalog){
     fetch('/api/pet_options').then(r=>r.json()).then(d=>{

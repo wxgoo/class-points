@@ -1472,33 +1472,70 @@ async fn api_rename_class(
     Ok(Json(serde_json::json!({ "ok": true, "name": name })))
 }
 
-/// 删除班级：只允许删除空班级，且至少保留一个班级
+/// 删除班级：至少保留一个班级；班内有学生时把整班快照（名单、积分记录、兑换、徽章、毕业记录）存入回收站，可一键恢复
 async fn api_delete_class(Path(id): Path<i64>, State(state): State<AppState>) -> Result<Json<serde_json::Value>, StatusCode> {
     let conn = state.db.lock().unwrap();
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM classes", [], |r| r.get(0)).unwrap_or(0);
     if total <= 1 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let exists: i64 = conn
-        .query_row("SELECT COUNT(*) FROM classes WHERE id=?1", params![id], |r| r.get(0))
-        .unwrap_or(0);
-    if exists == 0 {
+    let cls: Option<(String, String)> = conn
+        .query_row(
+            "SELECT name, COALESCE(created_at,'') FROM classes WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((name, created_at)) = cls else {
         return Err(StatusCode::NOT_FOUND);
+    };
+    let students: Vec<serde_json::Value> = dump_table(&conn, "students")
+        .into_iter()
+        .filter(|s| s["class_id"].as_i64().unwrap_or(1) == id)
+        .collect();
+    let sid_set: HashSet<i64> = students.iter().filter_map(|s| s["id"].as_i64()).collect();
+    let filter_sid = |rows: Vec<serde_json::Value>| -> Vec<serde_json::Value> {
+        rows.into_iter()
+            .filter(|r| r["student_id"].as_i64().map(|s| sid_set.contains(&s)).unwrap_or(false))
+            .collect()
+    };
+    let logs = filter_sid(dump_table(&conn, "point_logs"));
+    let reds = filter_sid(dump_table(&conn, "redemptions"));
+    let badges = filter_sid(dump_table(&conn, "student_badges"));
+    let grads = filter_sid(dump_table(&conn, "graduations"));
+    let payload = serde_json::json!({
+        "class": { "id": id, "name": name, "created_at": created_at },
+        "student_count": students.len(),
+        "students": students,
+        "point_logs": logs,
+        "redemptions": reds,
+        "student_badges": badges,
+        "graduations": grads,
+    })
+    .to_string();
+    let label = format!("{}（{} 名学生）", name, students.len());
+    archive_deleted(&conn, "class", id, &label, &payload);
+
+    let tx = conn.unchecked_transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for sql in [
+        "DELETE FROM point_logs WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+        "DELETE FROM redemptions WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+        "DELETE FROM student_badges WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+        "DELETE FROM graduations WHERE student_id IN (SELECT id FROM students WHERE class_id=?1)",
+        "DELETE FROM students WHERE class_id=?1",
+    ] {
+        tx.execute(sql, params![id]).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
-    let stu: i64 = conn
-        .query_row("SELECT COUNT(*) FROM students WHERE class_id=?1", params![id], |r| r.get(0))
-        .unwrap_or(0);
-    if stu > 0 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    conn.execute("DELETE FROM classes WHERE id=?1", params![id])
+    tx.execute("DELETE FROM classes WHERE id=?1", params![id])
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if current_class_id(&conn) == id {
         let first: i64 = conn.query_row("SELECT COALESCE(MIN(id),1) FROM classes", [], |r| r.get(0)).unwrap_or(1);
         set_setting(&conn, "current_class_id", &first.to_string());
         set_setting(&conn, "class_name", &class_name_of(&conn, first));
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    log_line(&format!("删除班级「{}」(id={})，{} 名学生已存入回收站", name, id, sid_set.len()));
+    Ok(Json(serde_json::json!({ "ok": true, "archived_students": sid_set.len() })))
 }
 
 async fn api_get_settings(State(state): State<AppState>) -> Json<SettingsResp> {
@@ -2048,6 +2085,80 @@ async fn api_restore_deleted_item(
                     insert_json_row(&conn, tbl, &serde_json::Value::Object(obj), true).ok();
                 }
             }
+        }
+        Ok(0)
+    } else if kind == "class" {
+        // 恢复被删除的班级：重建班级并逐名学生恢复（尽量保留原 id，冲突则换新 id）
+        let cls = v["class"].as_object().ok_or(rusqlite::Error::InvalidQuery)?;
+        let orig_id = cls.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+        let base_name = cls.get("name").and_then(|x| x.as_str()).unwrap_or("恢复的班级").to_string();
+        let created_at = cls.get("created_at").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let mut target_id = 0i64;
+        if orig_id > 0 {
+            let r = if created_at.is_empty() {
+                conn.execute("INSERT INTO classes (id,name) VALUES (?1,?2)", params![orig_id, base_name])
+            } else {
+                conn.execute(
+                    "INSERT INTO classes (id,name,created_at) VALUES (?1,?2,?3)",
+                    params![orig_id, base_name, created_at],
+                )
+            };
+            if r.is_ok() {
+                target_id = orig_id;
+            }
+        }
+        if target_id == 0 {
+            let mut name = base_name.clone();
+            let mut k = 0;
+            loop {
+                let dup: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM classes WHERE name=?1", params![name], |r| r.get(0))
+                    .unwrap_or(0);
+                if dup == 0 {
+                    break;
+                }
+                k += 1;
+                name = if k == 1 { format!("{}（恢复）", base_name) } else { format!("{}（恢复{}）", base_name, k) };
+            }
+            let r = if created_at.is_empty() {
+                conn.execute("INSERT INTO classes (name) VALUES (?1)", params![name])
+            } else {
+                conn.execute("INSERT INTO classes (name,created_at) VALUES (?1,?2)", params![name, created_at])
+            };
+            r?;
+            target_id = conn.last_insert_rowid();
+        }
+        for s in v["students"].as_array().cloned().unwrap_or_default() {
+            let mut obj = s.as_object().ok_or(rusqlite::Error::InvalidQuery)?.clone();
+            let old_sid = obj.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+            obj.insert("class_id".into(), serde_json::Value::from(target_id));
+            let occupied = old_sid > 0
+                && conn
+                    .query_row("SELECT COUNT(*) FROM students WHERE id=?1", params![old_sid], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    > 0;
+            let new_sid = if old_sid > 0 && !occupied {
+                insert_json_row(&conn, "students", &serde_json::Value::Object(obj), false)?;
+                old_sid
+            } else {
+                insert_json_row(&conn, "students", &serde_json::Value::Object(obj), true)?;
+                conn.last_insert_rowid()
+            };
+            for tbl in ["point_logs", "redemptions", "student_badges", "graduations"] {
+                for item in v[tbl].as_array().cloned().unwrap_or_default() {
+                    if item["student_id"].as_i64() != Some(old_sid) {
+                        continue;
+                    }
+                    let mut o = item.as_object().ok_or(rusqlite::Error::InvalidQuery)?.clone();
+                    o.insert("student_id".into(), serde_json::Value::from(new_sid));
+                    o.remove("id");
+                    insert_json_row(&conn, tbl, &serde_json::Value::Object(o), true)?;
+                }
+            }
+        }
+        if current_class_id(&conn) == 0 {
+            set_setting(&conn, "current_class_id", &target_id.to_string());
+            set_setting(&conn, "class_name", &class_name_of(&conn, target_id));
         }
         Ok(0)
     } else if kind == "snapshot" {
