@@ -245,6 +245,9 @@ struct SettingsResp {
 #[derive(Deserialize)]
 struct SemesterCreateReq {
     name: String,
+    /// 是否清零本班学生积分；false（默认）表示保留积分继续累计（同一学年两个学期不清零）
+    #[serde(default)]
+    reset_points: bool,
     /// 是否同时清零可用积分（兑换余额）；false 表示保留
     #[serde(default)]
     reset_available: bool,
@@ -619,7 +622,8 @@ fn init_db() -> Connection {
              stat_students INTEGER NOT NULL DEFAULT 0,
              stat_plus INTEGER NOT NULL DEFAULT 0,
              stat_minus INTEGER NOT NULL DEFAULT 0,
-             stat_logs INTEGER NOT NULL DEFAULT 0
+             stat_logs INTEGER NOT NULL DEFAULT 0,
+             carry_points INTEGER NOT NULL DEFAULT 0
          );
 
          CREATE TABLE IF NOT EXISTS deleted_items (
@@ -644,6 +648,8 @@ fn init_db() -> Connection {
     let _ = conn.execute("ALTER TABLE students ADD COLUMN total_points INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE point_logs ADD COLUMN semester_id INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE redemptions ADD COLUMN semester_id INTEGER NOT NULL DEFAULT 0", []);
+    // 开启新学期时是否保留积分继续累计（1=延续累计，0=清零重新起跑）
+    let _ = conn.execute("ALTER TABLE semesters ADD COLUMN carry_points INTEGER NOT NULL DEFAULT 0", []);
     // 奖品图标与说明（预设奖品库）
     let _ = conn.execute("ALTER TABLE rewards ADD COLUMN icon TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE rewards ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
@@ -1521,7 +1527,7 @@ async fn api_semesters(State(state): State<AppState>) -> Json<serde_json::Value>
         .unwrap_or(0);
     let mut list: Vec<serde_json::Value> = Vec::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, name, started_at, ended_at, stat_students, stat_plus, stat_minus, stat_logs
+        "SELECT id, name, started_at, ended_at, stat_students, stat_plus, stat_minus, stat_logs, carry_points
          FROM semesters WHERE class_id=?1 ORDER BY id DESC",
     ) {
         if let Ok(rows) = stmt.query_map(params![cid], |r| {
@@ -1534,9 +1540,10 @@ async fn api_semesters(State(state): State<AppState>) -> Json<serde_json::Value>
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
             ))
         }) {
-            for (id, name, started_at, ended_at, st_students, st_plus, st_minus, st_logs) in rows.flatten() {
+            for (id, name, started_at, ended_at, st_students, st_plus, st_minus, st_logs, carry_points) in rows.flatten() {
                 let is_current = id == cur;
                 let (students, plus, minus, log_count) = if is_current {
                     let (logs, p, m): (i64, i64, i64) = conn
@@ -1559,6 +1566,7 @@ async fn api_semesters(State(state): State<AppState>) -> Json<serde_json::Value>
                     "started_at": started_at,
                     "ended_at": ended_at,
                     "is_current": is_current,
+                    "carry_points": carry_points != 0,
                     "students": students,
                     "log_count": log_count,
                     "plus": plus,
@@ -1575,7 +1583,8 @@ async fn api_semesters(State(state): State<AppState>) -> Json<serde_json::Value>
 
 /// 开启新学期：
 /// - 归档上一学期（结束时间 + 加分/扣分/记录数/人数快照）
-/// - 本班学生本学期积分归零：徽章、毕业记录、毕业次数、历史记录全部保留
+/// - 积分处理：默认**保留积分继续累计**（同一学年两个学期不清零）；可选清零本学期积分重新起跑
+/// - 徽章、毕业记录、毕业次数、历史记录始终保留
 /// - 可选：可用积分（兑换余额）清零；宠物等级归零重养（开启新一轮宠物周期）
 async fn api_open_semester(
     State(state): State<AppState>,
@@ -1589,6 +1598,8 @@ async fn api_open_semester(
     let cid = current_class_id(&conn);
     let old = current_semester_id(&conn, cid);
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    // 重养宠物前先结算已满级的毕业记录，避免上一轮毕业丢失
+    badges::sync_all(&conn);
     let tx = conn.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if old > 0 {
         let (logs, plus, minus): (i64, i64, i64) = tx
@@ -1610,34 +1621,47 @@ async fn api_open_semester(
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
-    // 积分归零；宠物等级保留时把起始积分同步下移（保持本轮进度），归零时开启新周期
-    let keep_pet: i32 = if req.reset_pet_level { 0 } else { 1 };
+    // 积分 / 可用积分 / 宠物周期 的组合处理（单条 UPDATE 的右值均取更新前的旧值）：
+    // reset_points=0（默认）：积分保留继续累计；此时若重养宠物，新一轮起点设为当前积分（从 Lv.1 开始）
+    // reset_points=1：积分清零；保留宠物时把起点同步下移（保持本轮进度），重养宠物时起点归零并开启新周期
+    let clear_pts: i32 = if req.reset_points { 1 } else { 0 };
+    let reset_pet: i32 = if req.reset_pet_level { 1 } else { 0 };
     let clear_avail: i32 = if req.reset_available { 1 } else { 0 };
     tx.execute(
         "UPDATE students SET
-            pet_start_points = CASE WHEN ?1=1 THEN pet_start_points - points ELSE 0 END,
-            pet_cycle = CASE WHEN ?1=1 THEN pet_cycle ELSE pet_cycle + 1 END,
-            available_points = CASE WHEN ?2=1 THEN 0 ELSE available_points END,
-            points = 0
-         WHERE class_id=?3",
-        params![keep_pet, clear_avail, cid],
+            pet_start_points = CASE
+                WHEN ?1=1 AND ?2=1 THEN 0
+                WHEN ?1=1 AND ?2=0 THEN pet_start_points - points
+                WHEN ?1=0 AND ?2=1 THEN points
+                ELSE pet_start_points
+            END,
+            pet_cycle = CASE WHEN ?2=1 THEN pet_cycle + 1 ELSE pet_cycle END,
+            available_points = CASE WHEN ?3=1 THEN 0 ELSE available_points END,
+            points = CASE WHEN ?1=1 THEN 0 ELSE points END
+         WHERE class_id=?4",
+        params![clear_pts, reset_pet, clear_avail, cid],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let carry: i32 = if req.reset_points { 0 } else { 1 };
     tx.execute(
-        "INSERT INTO semesters (class_id, name, started_at) VALUES (?1,?2,?3)",
-        params![cid, name, now],
+        "INSERT INTO semesters (class_id, name, started_at, carry_points) VALUES (?1,?2,?3,?4)",
+        params![cid, name, now, carry],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let new_id = tx.last_insert_rowid();
     tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     log_line(&format!(
-        "开启新学期「{}」（{}）：本学期积分清零；可用积分{}；宠物等级{}；徽章/毕业记录/历史记录保留",
+        "开启新学期「{}」（{}）：积分{}；可用积分{}；宠物等级{}；徽章/毕业记录/历史记录保留",
         name,
         class_name_of(&conn, cid),
+        if req.reset_points { "清零重新起跑" } else { "保留继续累计" },
         if req.reset_available { "清零" } else { "保留" },
         if req.reset_pet_level { "归零重新养" } else { "保留当前等级" }
     ));
-    Ok(Json(serde_json::json!({ "ok": true, "id": new_id, "name": name, "previous_id": old })))
+    Ok(Json(serde_json::json!({
+        "ok": true, "id": new_id, "name": name, "previous_id": old,
+        "carry_points": carry != 0
+    })))
 }
 
 /// 重命名学期

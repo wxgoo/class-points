@@ -423,7 +423,9 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
         <input id="semNewName" maxlength="30" placeholder="如：2026-2027 第一学期 / 三年级上" style="width:100%;box-sizing:border-box"></div>
       <div style="background:#fff7e6;border:2px dashed #ffd166;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.85">
         <b>开启后：</b><br>
-        • 本班学生<b>本学期积分清零</b>，重新站在同一起跑线（历史记录保留，可在记录抽屉切换学期查看）<br>
+        <b>积分处理（同一学年两个学期建议保留，升入新学年再清零）：</b><br>
+        <label style="display:block"><input type="radio" name="semPtsMode" id="semKeepPoints" value="keep" checked> <b>保留积分继续累计（推荐）</b>：学生积分不清零，两个学期连续累计</label>
+        <label style="display:block"><input type="radio" name="semPtsMode" id="semResetPoints" value="reset"> 清零本学期积分，重新起跑（历史记录保留，可在记录抽屉切换学期查看）</label>
         • <b>永久保留</b>：荣誉徽章、毕业次数与毕业记录、宠物满级记录；规则库与奖品库不变<br>
         <label style="display:block;margin-top:4px"><input type="checkbox" id="semResetAvail"> 同时清空「可用积分」（兑换余额，学生用它兑换奖品）</label>
         <label style="display:block"><input type="checkbox" id="semResetPet"> 宠物等级从 Lv.1 重新养（开启新一轮宠物周期；不勾选则保留当前宠物与等级继续养）</label>
@@ -564,7 +566,7 @@ async function loadStudents(){
   if(sel){const cur=sel.value; sel.innerHTML='<option value="">全部学生</option>'+students.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join(''); sel.value=cur;}
   // 名单管理表格
   document.getElementById('stuTable').innerHTML=students.length?(
-    '<table><tr><th style="width:28px"><input type="checkbox" id="checkAll" onchange="toggleAllStudents(this.checked)" title="全选"></th><th>头像</th><th>姓名</th><th>学号</th><th>分组</th><th>本学期积分 / 累计</th><th>宠物 / 等级</th><th>操作</th></tr>'+
+    '<table><tr><th style="width:28px"><input type="checkbox" id="checkAll" onchange="toggleAllStudents(this.checked)" title="全选"></th><th>头像</th><th>姓名</th><th>学号</th><th>分组</th><th id="thSemPts">${semCurCarry?"当前积分（延续累计）":"本学期积分"} / 累计</th><th>宠物 / 等级</th><th>操作</th></tr>'+
     list.map(s=>`<tr>
       <td><input type="checkbox" class="stu-check" value="${s.id}" onchange="updatePicked()"></td>
       <td><img src="${esc(s.avatar_url)}" onerror="this.src='/static/avatars/default.png'" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #ffd166"></td>
@@ -1045,21 +1047,22 @@ document.addEventListener('keydown',e=>{
 });
 
 // ---------- 学期管理：开启新学期 / 学期归档统计 / 重命名 ----------
-let semList=[], semCurId=0;
+let semList=[], semCurId=0, semCurCarry=false;
 async function loadSemesters(){
   try{
     const d=await (await apiFetch('/api/semesters')).json();
-    semList=d.list||[]; semCurId=(d.current&&d.current.id)||0;
+    semList=d.list||[]; semCurId=(d.current&&d.current.id)||0; semCurCarry=!!(d.current&&d.current.carry_points);
+    const thp=document.getElementById('thSemPts'); if(thp)thp.textContent=(semCurCarry?'当前积分（延续累计）':'本学期积分')+' / 累计';
     const cur=d.current||{};
     const nm=document.getElementById('semCurName'); if(nm)nm.textContent=cur.name||'—';
     const cRow=semList.find(x=>x.is_current);
     const ci=document.getElementById('semCurInfo');
-    if(ci&&cRow)ci.textContent='（'+String(cRow.started_at||'').slice(0,10)+' 开始 · '+cRow.students+' 名学生 · 加分 +'+cRow.plus+' / 扣分 '+cRow.minus+' · '+cRow.log_count+' 条有效记录）';
+    if(ci&&cRow)ci.textContent='（'+String(cRow.started_at||'').slice(0,10)+' 开始 · '+cRow.students+' 名学生 · 加分 +'+cRow.plus+' / 扣分 '+cRow.minus+' · '+cRow.log_count+' 条有效记录'+(cRow.carry_points?' · 积分延续上学期未清零':'')+'）';
     const el=document.getElementById('semList');
     if(el)el.innerHTML=semList.map(s=>`<div class="sem-row${s.is_current?' cur':''}">
       <span class="sem-nm">${s.is_current?'✅ ':''}${esc(s.name)}</span>
       <span class="sub">${String(s.started_at||'').slice(0,10)}${s.ended_at?' ~ '+String(s.ended_at).slice(0,10):' 起（当前）'}</span>
-      <span class="sem-stats">👥 ${s.students} 人 · 加分 +${s.plus} / 扣分 ${s.minus} · 记录 ${s.log_count} 条</span>
+      <span class="sem-stats">👥 ${s.students} 人 · 加分 +${s.plus} / 扣分 ${s.minus} · 记录 ${s.log_count} 条${s.carry_points?' · 积分延续累计':''}</span>
       <button class="plain" onclick="renameSemesterPrompt(${s.id})">重命名</button>
     </div>`).join('');
     const sel=document.getElementById('lgSem');
@@ -1083,6 +1086,7 @@ function openNewSemester(){
   document.getElementById('semNewName').value=nextSemesterDefaultName(cur.name||'');
   document.getElementById('semResetAvail').checked=false;
   document.getElementById('semResetPet').checked=false;
+  document.getElementById('semKeepPoints').checked=true;
   document.getElementById('semTip').textContent='';
   document.getElementById('semMask').style.display='flex';
   setTimeout(()=>{const i=document.getElementById('semNewName'); i.focus(); i.select();},30);
@@ -1091,16 +1095,17 @@ function closeNewSemester(){document.getElementById('semMask').style.display='no
 async function confirmNewSemester(){
   const name=document.getElementById('semNewName').value.trim();
   if(!name){alert('请填写新学期名称');return;}
+  const reset_points=document.getElementById('semResetPoints').checked;
   const reset_available=document.getElementById('semResetAvail').checked;
   const reset_pet_level=document.getElementById('semResetPet').checked;
   const cur=semList.find(x=>x.is_current)||{};
-  const msg='确定开启新学期「'+name+'」？\n\n• 本班（'+(cur.students||0)+' 人）本学期积分清零'+(reset_available?'，可用积分（兑换余额）清零':'，可用积分保留')+(reset_pet_level?'，宠物等级从 Lv.1 重新养':'，保留当前宠物与等级')+'\n• 徽章、毕业记录、历史记录全部保留\n\n开启后不可撤销。';
+  const msg='确定开启新学期「'+name+'」？\n\n• 本班（'+(cur.students||0)+' 人）'+(reset_points?'本学期积分清零，重新起跑':'积分保留、继续累计（不清零）')+(reset_available?'，可用积分（兑换余额）清零':'，可用积分保留')+(reset_pet_level?'，宠物等级从 Lv.1 重新养':'，保留当前宠物与等级')+'\n• 徽章、毕业记录、历史记录全部保留\n\n开启后不可撤销。';
   if(!confirm(msg))return;
   const tip=document.getElementById('semTip');
   try{
-    const r=await apiFetch('/api/semesters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,reset_available,reset_pet_level})});
+    const r=await apiFetch('/api/semesters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,reset_points,reset_available,reset_pet_level})});
     if(!r.ok){tip.textContent='开启失败：请检查名称';return;}
-    alert('已开启新学期「'+name+'」，本学期积分重新开始计算。');
+    alert('已开启新学期「'+name+'」，'+(reset_points?'积分已清零重新起跑。':'积分保留并继续累计。'));
     location.reload();
   }catch(e){tip.textContent='开启失败：'+e.message;}
 }
