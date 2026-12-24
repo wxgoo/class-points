@@ -55,8 +55,8 @@ setup.exe /S /D=D:\ClassPoints
 
 ### 从 Release 下载一键安装包
 
-- Gitee：https://gitee.com/wxgoo/class-points/releases/tag/v1.0.3 （附件 `小星星积分榜_一键安装包.exe`）
-- GitHub：https://github.com/wxgoo/class-points/releases/tag/v1.0.3 （附件 `ClassPoints_Installer_v1.0.3.exe`）
+- Gitee：https://gitee.com/wxgoo/class-points/releases/tag/v1.0.4 （附件 `小星星积分榜_一键安装包.exe`）
+- GitHub：https://github.com/wxgoo/class-points/releases/tag/v1.0.4 （附件 `ClassPoints_Installer_v1.0.4.exe`）
 
 ## 卸载 —— 走 Windows 设置（`setup` 只负责安装）
 
