@@ -37,6 +37,7 @@ mod port_config;
 mod upgrade;
 mod pets;
 mod badges;
+mod rules_presets;
 
 #[derive(Clone)]
 struct AppState {
@@ -321,7 +322,7 @@ async fn admin_auth_middleware(
             || path.starts_with("/edit/") || path.starts_with("/static/"))
         || (method == Method::GET && matches!(
             path.as_str(),
-            "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules"
+            "/api/students" | "/api/settings" | "/api/pet_options" | "/api/rules" | "/api/rules/presets"
                 | "/api/rewards" | "/api/report" | "/api/week_gain" | "/api/qr/site"
                 | "/api/site_url" | "/api/upgrade/check" | "/api/honor"
         ))
@@ -554,24 +555,29 @@ fn init_db() -> Connection {
         [],
     );
 
-    let rule_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM point_rules", [], |r| r.get(0))
-        .unwrap_or(0);
-    if rule_count == 0 {
-        for (n, d, c) in [
-            ("举手发言", 1, "课堂"),
-            ("作业优秀", 2, "作业"),
-            ("助人为乐", 2, "品德"),
-            ("小组合作", 2, "团队"),
-            ("迟到", -1, "纪律"),
-            ("未交作业", -2, "作业"),
-        ] {
-            conn.execute(
-                "INSERT INTO point_rules (name, delta, category) VALUES (?1,?2,?3)",
-                params![n, d, c],
-            )
-            .unwrap();
-        }
+    // 预设规则库（课堂/作业/纪律/品德/劳动/荣誉 6 类共 93 条）：
+    // 首次安装全部写入；旧版本升级时仅补齐缺失项（不覆盖已有规则、不恢复回收站中用户删除的规则）。
+    // 通过 settings.rules_preset_v2 保证只在升级后的首次启动执行一次。
+    if get_setting(&conn, "rules_preset_v2", "0") != "1" {
+        let existing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM point_rules", [], |r| r.get(0))
+            .unwrap_or(0);
+        let fresh = existing == 0;
+        let (added, skipped, _) = rules_presets::import_missing(&conn, None, !fresh);
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('rules_preset_v2', '1')",
+            [],
+        );
+        let total_now: i64 = conn
+            .query_row("SELECT COUNT(*) FROM point_rules", [], |r| r.get(0))
+            .unwrap_or(0);
+        log_line(&format!(
+            "预设规则库已就绪（{}）：新增 {} 条，跳过已存在或已删除 {} 条，当前规则库共 {} 条",
+            if fresh { "首次安装" } else { "升级补齐" },
+            added,
+            skipped,
+            total_now
+        ));
     }
 
     // 默认班级名（用户可在管理后台改）
@@ -1577,6 +1583,48 @@ async fn api_delete_rule(Path(id): Path<i64>, State(state): State<AppState>) -> 
         conn.execute("DELETE FROM point_rules WHERE id=?1", params![id]).ok();
     }
     StatusCode::OK
+}
+
+/// 预设规则库目录（供管理后台弹窗展示与勾选）
+async fn api_rule_presets() -> Json<serde_json::Value> {
+    Json(rules_presets::catalog_json())
+}
+
+#[derive(Deserialize)]
+struct PresetImportReq {
+    #[serde(default)]
+    categories: Vec<String>,
+}
+
+/// 按分类导入预设规则：已存在同名规则自动跳过，可重复调用
+async fn api_import_rule_presets(
+    State(state): State<AppState>,
+    Json(req): Json<PresetImportReq>,
+) -> Json<serde_json::Value> {
+    let conn = state.db.lock().unwrap();
+    let filter = if req.categories.is_empty() {
+        None
+    } else {
+        Some(req.categories.as_slice())
+    };
+    let (added, skipped, unknown) = rules_presets::import_missing(&conn, filter, false);
+    log_line(&format!(
+        "导入预设规则：新增 {} 条，跳过已存在 {} 条{}",
+        added,
+        skipped,
+        if unknown.is_empty() {
+            String::new()
+        } else {
+            format!("，未知分类：{}", unknown.join("、"))
+        }
+    ));
+    Json(serde_json::json!({
+        "ok": true,
+        "added": added,
+        "skipped": skipped,
+        "unknown": unknown,
+        "total": rules_presets::PRESET_RULES.len()
+    }))
 }
 
 async fn api_deleted_items(State(state): State<AppState>) -> Json<Vec<serde_json::Value>> {
@@ -2823,6 +2871,8 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/pet_options", get(api_pet_options))
         .route("/api/batch_add", post(api_batch_add))
         .route("/api/rules", get(api_rules).post(api_add_rule))
+        .route("/api/rules/presets", get(api_rule_presets))
+        .route("/api/rules/presets/import", post(api_import_rule_presets))
         .route("/api/rules/:id", axum::routing::delete(api_delete_rule))
         .route("/api/deleted_items", get(api_deleted_items))
         .route("/api/deleted_items/:id/restore", post(api_restore_deleted_item))

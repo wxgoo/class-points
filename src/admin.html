@@ -60,6 +60,33 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 .drawer-body{flex:1;overflow:auto;padding:0 14px 16px;font-size:13px}
 .drawer-body table{font-size:12.5px}
 .drawer-body td,.drawer-body th{padding:6px 5px}
+/* 积分规则：按分类分组展示 + 预设规则库弹窗 */
+.rule-groups{display:flex;flex-direction:column;gap:10px}
+.rule-group{border:2px dashed #f0e6fa;border-radius:14px;padding:8px 10px;background:#fcfaff}
+.rule-group-title{font-size:13px;font-weight:bold;color:#7a5a9a;margin-bottom:6px}
+.rule-chips{display:flex;flex-wrap:wrap;gap:6px}
+.rule-chip{display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid #e8e0f0;border-radius:999px;padding:3px 5px 3px 10px;font-size:13px;color:#4a3d5c}
+.rule-chip b{font-size:12.5px}
+.rule-chip.plus b{color:#2e8b47}
+.rule-chip.minus b{color:#d94a4a}
+.rule-chip button{width:18px;height:18px;line-height:17px;padding:0;margin:0;font-size:11px;border-radius:50%;background:#efe8f8;color:#7a6a90;box-shadow:none}
+.rule-chip button:hover{background:#ffd6e0;color:#c2456e}
+#presetMask{position:fixed;inset:0;z-index:9500;display:none;align-items:center;justify-content:center;background:rgba(40,25,70,.5);padding:16px}
+#presetMask .box{background:#fff;border:4px solid #ffd6e8;border-radius:24px;padding:18px 20px;max-width:760px;width:100%;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.25)}
+.pm-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px;flex-shrink:0}
+#presetCats{flex:1;min-height:0;overflow:auto;padding-right:4px}
+.pm-head b{font-size:19px;color:#ff6b9d}
+.preset-cat{border:2px dashed #f0e6fa;border-radius:14px;padding:8px 12px;margin-bottom:8px;background:#fcfaff}
+.preset-cat>label{cursor:pointer;font-size:14px;color:#4a3d5c}
+.preset-cat input[type=checkbox]{width:16px;height:16px;vertical-align:-3px;margin:0 4px 0 0}
+.p-list{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.p-rule{font-size:12px;border-radius:999px;padding:2px 8px;background:#fff;border:1px solid #e8e0f0;color:#4a3d5c}
+.p-rule b{font-weight:bold}
+.p-rule.plus b{color:#2e8b47}
+.p-rule.minus b{color:#d94a4a}
+.p-rule.have{opacity:.42;text-decoration:line-through}
+.pm-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;border-top:1px dashed #eee;padding-top:10px;flex-shrink:0}
+#presetTip{color:#ff6b9d;font-weight:bold;font-size:13px}
 </style></head>
 <body>
 <div id="loginMask">
@@ -163,12 +190,21 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 </div>
 
 <div class="card">
-  <h2>积分规则</h2>
-  <div id="ruleList"></div>
-  <input id="rname" placeholder="规则名">
-  <input id="rdelta" type="number" placeholder="分值" value="1" style="width:80px">
-  <input id="rcat" placeholder="分类" value="课堂" style="width:80px">
-  <button onclick="addRule()">添加</button>
+  <h2>📋 加减分规则 <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（大屏点学生卡片、后台批量加分都从这里取规则；点规则右侧 ✕ 删除，可在回收站恢复）</span></h2>
+  <div class="toolbar">
+    <button onclick="openPresetLib()">📚 预设规则库（按分类一键导入）</button>
+    <span class="sub" id="ruleSummary"></span>
+  </div>
+  <div id="ruleList" class="rule-groups"></div>
+  <div style="margin-top:12px;border-top:2px dashed #eee;padding-top:10px">
+    <b>添加自定义规则</b><br>
+    <input id="rname" placeholder="规则名，如：主动整理图书角" style="width:210px">
+    <input id="rdelta" type="number" placeholder="分值" value="1" style="width:80px" title="加分填正数，扣分填负数">
+    <input id="rcat" placeholder="分类" value="课堂" list="catList" style="width:100px" title="可从已有分类中选择，也可输入新分类">
+    <datalist id="catList"></datalist>
+    <button onclick="addRule()">添加</button>
+    <span id="ruleTip" style="color:#ff6b9d;font-weight:bold"></span>
+  </div>
 </div>
 
 <div class="card">
@@ -250,6 +286,20 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
   <div style="font-size:12px;color:#8a7aa0;margin-top:6px">备份包含学生、积分明细、规则、奖品、兑换记录、徽章与回收站；恢复会覆盖当前数据，密码类设置保持不变。</div>
 </div>
 </details>
+</div>
+
+<!-- 预设规则库弹窗 -->
+<div id="presetMask" onclick="if(event.target===this)closePresetLib()">
+  <div class="box">
+    <div class="pm-head"><b>📚 预设规则库</b><span class="sub" id="presetSub"></span></div>
+    <div id="presetCats"></div>
+    <div class="pm-foot">
+      <button type="button" class="plain" onclick="presetSelectAll()">全选可导入分类</button>
+      <button type="button" onclick="importPresets()">导入所选分类</button>
+      <button type="button" class="plain" onclick="closePresetLib()">关闭</button>
+      <span id="presetTip"></span>
+    </div>
+  </div>
 </div>
 
 <div id="logTab" onclick="openLogDrawer()" title="打开加减分记录（可筛选 / 导出）">📋<span>记录</span></div>
@@ -517,8 +567,12 @@ let pointRules=[];
 function renderRuleSelect(){
   const sel=document.getElementById('rule');
   const prev=sel.value;
-  sel.innerHTML=pointRules.map(r=>`<option value="${esc(r.name)}" data-delta="${r.delta}">${esc(r.name)}（${r.delta>0?'+':''}${r.delta}）</option>`).join('')+'<option value="__custom__">自定义…</option>';
+  const groups=new Map();
+  for(const r of pointRules){const k=r.category||'未分类';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
+  sel.innerHTML=[...groups.entries()].map(([cat,list])=>`<optgroup label="${esc(cat)}">`+list.map(r=>`<option value="${esc(r.name)}" data-delta="${r.delta}">${esc(r.name)}（${r.delta>0?'+':''}${r.delta}）</option>`).join('')+'</optgroup>').join('')+'<option value="__custom__">自定义…</option>';
   if([...sel.options].some(o=>o.value===prev))sel.value=prev;
+  const dl=document.getElementById('catList');
+  if(dl)dl.innerHTML=[...groups.keys()].map(c=>`<option value="${esc(c)}">`).join('');
   onRuleChange();
 }
 function onRuleChange(){
@@ -527,15 +581,85 @@ function onRuleChange(){
   document.getElementById('ruleCustom').style.display=sel.value==='__custom__'?'inline-block':'none';
   if(opt&&opt.dataset.delta!==undefined)document.getElementById('delta').value=opt.dataset.delta;
 }
+function renderRuleList(){
+  const box=document.getElementById('ruleList');
+  const sum=document.getElementById('ruleSummary');
+  if(!pointRules.length){
+    box.innerHTML='<div style="color:#888">暂无规则，可点击上方「📚 预设规则库」一键导入，或在下方添加</div>';
+    sum.textContent='';return;
+  }
+  const groups=new Map();
+  for(const r of pointRules){const k=r.category||'未分类';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
+  box.innerHTML=[...groups.entries()].map(([cat,list])=>{
+    const chips=list.map(r=>`<span class="rule-chip ${r.delta>0?'plus':'minus'}"><span>${esc(r.name)}</span><b>${r.delta>0?'+':''}${r.delta}</b><button type="button" title="删除该规则（可在回收站恢复）" onclick="delRule(${r.id})">✕</button></span>`).join('');
+    return `<div class="rule-group"><div class="rule-group-title">${esc(cat)}（${list.length}）</div><div class="rule-chips">${chips}</div></div>`;
+  }).join('');
+  sum.textContent=`当前共 ${pointRules.length} 条规则 · ${groups.size} 个分类`;
+}
 async function loadRules(){
   const rules=await (await apiFetch('/api/rules')).json();
   pointRules=rules;
-  document.getElementById('ruleList').innerHTML=rules.map(r=>`<div>${r.name} ${r.delta>0?'+':''}${r.delta} [${r.category}] <button onclick="delRule(${r.id})">删除</button></div>`).join('')||'<div style="color:#888">暂无规则，请在下方添加</div>';
+  renderRuleList();
   renderRuleSelect();
 }
 async function addRule(){
-  await apiFetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('rname').value,delta:+document.getElementById('rdelta').value,category:document.getElementById('rcat').value})});
+  const name=document.getElementById('rname').value.trim();
+  const delta=+document.getElementById('rdelta').value;
+  const category=(document.getElementById('rcat').value||'课堂').trim()||'课堂';
+  const tip=document.getElementById('ruleTip');
+  if(!name){tip.textContent='请填写规则名';return;}
+  if(!Number.isFinite(delta)||delta===0){tip.textContent='分值需为非零整数';return;}
+  await apiFetch('/api/rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,delta,category})});
+  document.getElementById('rname').value='';
+  tip.textContent=`已添加「${name}」（${delta>0?'+':''}${delta}）`;
   loadRules();
+}
+// ---------- 预设规则库弹窗 ----------
+let presetCatalog=null;
+function existingRuleSet(){return new Set(pointRules.map(r=>String(r.name||'').trim()));}
+async function openPresetLib(){
+  try{
+    presetCatalog=await (await apiFetch('/api/rules/presets')).json();
+    document.getElementById('presetTip').textContent='';
+    renderPresetLib();
+    document.getElementById('presetMask').style.display='flex';
+  }catch(e){alert('读取预设规则库失败：'+e.message);}
+}
+function closePresetLib(){document.getElementById('presetMask').style.display='none';}
+function renderPresetLib(){
+  if(!presetCatalog)return;
+  const have=existingRuleSet();
+  const total=presetCatalog.total||0;
+  let missingAll=0;
+  const html=(presetCatalog.categories||[]).map(cat=>{
+    const miss=cat.rules.filter(r=>!have.has(String(r.name).trim())).length;
+    missingAll+=miss;
+    const chips=cat.rules.map(r=>{
+      const ex=have.has(String(r.name).trim());
+      return `<span class="p-rule ${r.delta>0?'plus':'minus'}${ex?' have':''}" title="${ex?'已存在，导入时会跳过':'导入后会加入规则库'}">${esc(r.name)} <b>${r.delta>0?'+':''}${r.delta}</b></span>`;
+    }).join('');
+    return `<div class="preset-cat">
+      <label><input type="checkbox" class="preset-chk" value="${esc(cat.name)}" ${miss>0?'checked':'disabled'}> ${esc(cat.name)} <span class="sub">${cat.count} 条 · 已有 ${cat.count-miss} · 可导入 ${miss}</span></label>
+      <div class="p-list">${chips}</div>
+    </div>`;
+  }).join('');
+  document.getElementById('presetSub').textContent=`共 ${total} 条、${(presetCatalog.categories||[]).length} 大分类；当前可导入 ${missingAll} 条（灰色删除线为已存在，导入时自动跳过）`;
+  document.getElementById('presetCats').innerHTML=html;
+}
+function presetSelectAll(){
+  document.querySelectorAll('.preset-chk').forEach(e=>{if(!e.disabled)e.checked=true;});
+}
+async function importPresets(){
+  const cats=[...document.querySelectorAll('.preset-chk:checked')].map(e=>e.value);
+  const tip=document.getElementById('presetTip');
+  if(!cats.length){tip.textContent='请先勾选要导入的分类';return;}
+  try{
+    const r=await apiFetch('/api/rules/presets/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({categories:cats})});
+    const d=await r.json();
+    tip.textContent=`已导入 ${d.added} 条`+(d.skipped?`，跳过已存在 ${d.skipped} 条`:'')+(d.unknown&&d.unknown.length?`，未知分类：${d.unknown.join('、')}`:'');
+    await loadRules();
+    renderPresetLib();
+  }catch(e){tip.textContent='导入失败：'+e.message;}
 }
 async function delRule(id){
   if(!confirm('确定删除该积分规则？删除后可在「回收站」一键恢复。'))return;

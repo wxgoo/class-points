@@ -81,6 +81,10 @@
   .qs-custom button{padding:7px 14px;border:none;border-radius:999px;background:var(--skin-accent,#ff6b9d);color:#fff;font-weight:bold;cursor:pointer;font-family:inherit;font-size:13px}
   .qs-custom button.minus{background:#e06a6a}
   .qs-tip{margin-top:10px;font-size:13px;color:#2e8b47;font-weight:bold;min-height:18px}
+  .qs-search{flex:0 0 100%;padding:7px 12px;border:2px solid var(--skin-border,#ffd6e0);border-radius:12px;font-size:13px;outline:none;font-family:inherit;color:#3a2d4d}
+  .qs-search:focus{border-color:var(--skin-accent,#ff6b9d)}
+  .qs-cnt{font-size:11px;color:#9b8db0;margin-left:4px}
+  #qsPlus,#qsMinus{max-height:46vh;overflow:auto;padding-right:2px}
 </style>
 </head>
 <body>
@@ -117,6 +121,7 @@
     <div class="qs-body">
       <div class="qs-cats" id="qsCats"></div>
       <div class="qs-rules">
+        <input class="qs-search" id="qsSearch" placeholder="🔍 搜索规则，如：举手 / 作业 / 迟到" oninput="qsKw=this.value;renderQsRules()">
         <div class="qs-col"><h3>➕ 加分规则</h3><div id="qsPlus"></div></div>
         <div class="qs-col minus"><h3>➖ 扣分规则</h3><div id="qsMinus"></div></div>
       </div>
@@ -281,7 +286,7 @@ refresh();setInterval(refresh,2000);
 if(location.hash==='#honor'){ switchTab('honor'); }
 
 // ---------- 点卡片课堂加分 / 扣分 ----------
-let qsStudent=null, qsRules=[], qsCat='全部';
+let qsStudent=null, qsRules=[], qsCat='全部', qsKw='';
 function qsAdminToken(){ try{return sessionStorage.getItem('cp_admin_token')||'';}catch(e){return '';} }
 function qsLockToken(){ try{return sessionStorage.getItem('cp_lock_token')||'';}catch(e){return '';} }
 function qsHeaders(){
@@ -302,19 +307,26 @@ async function openQuickScore(id){
     document.getElementById('qsTip').textContent='';
     qsRules=await (await fetch('/api/rules')).json();
     qsCat='全部';
+    qsKw='';
+    const si=document.getElementById('qsSearch');
+    if(si)si.value='';
     renderQsRules();
   }catch(e){console.error(e);}
 }
 function closeQuickScore(){ document.getElementById('qsMask').style.display='none'; }
 function renderQsRules(){
   const cats=['全部',...Array.from(new Set(qsRules.map(r=>r.category||'未分类')))];
+  const cntOf=c=>c==='全部'?qsRules.length:qsRules.filter(r=>(r.category||'未分类')===c).length;
   document.getElementById('qsCats').innerHTML=cats.map(c=>
-    `<div class="qs-cat ${c===qsCat?'active':''}" onclick="qsCat='${c}';renderQsRules()">${c}</div>`).join('');
-  const list=qsCat==='全部'?qsRules:qsRules.filter(r=>(r.category||'未分类')===qsCat);
+    `<div class="qs-cat ${c===qsCat?'active':''}" onclick="qsCat='${c}';renderQsRules()">${c}<span class="qs-cnt">${cntOf(c)}</span></div>`).join('');
+  let list=qsCat==='全部'?qsRules:qsRules.filter(r=>(r.category||'未分类')===qsCat);
+  const kw=qsKw.trim().toLowerCase();
+  if(kw)list=list.filter(r=>String(r.name||'').toLowerCase().includes(kw));
   const plus=list.filter(r=>r.delta>0), minus=list.filter(r=>r.delta<0);
+  const empty=kw?'没有匹配「'+kw.replace(/[<>&"]/g,'')+'」的规则':'暂无规则';
   const row=r=>`<div class="qs-rule" onclick="quickApply('${String(r.name).replace(/'/g,"\\'")}',${r.delta})"><span>${r.name}</span><b>${r.delta>0?'+':''}${r.delta} 分</b></div>`;
-  document.getElementById('qsPlus').innerHTML=plus.length?plus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">暂无加分规则</div>';
-  document.getElementById('qsMinus').innerHTML=minus.length?minus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">暂无扣分规则</div>';
+  document.getElementById('qsPlus').innerHTML=plus.length?plus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">'+empty+'</div>';
+  document.getElementById('qsMinus').innerHTML=minus.length?minus.map(row).join(''):'<div style="font-size:12px;color:#9b8db0">'+empty+'</div>';
 }
 async function quickApply(ruleName,delta){
   await postQuickScore(ruleName,delta,'');
