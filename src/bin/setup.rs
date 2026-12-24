@@ -261,7 +261,7 @@ fn register_uninstall_info(dir: &Path, setup_path: &Path) {
     let entries: [(&str, String); 6] = [
         ("DisplayName", "小星星积分榜".to_string()),
         ("DisplayIcon", icon),
-        ("DisplayVersion", "1.0.3".to_string()),
+        ("DisplayVersion", "1.0.4".to_string()),
         ("Publisher", "ClassPoints".to_string()),
         ("InstallLocation", location),
         ("UninstallString", uninst),

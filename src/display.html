@@ -83,7 +83,7 @@
   <div class="tab" data-tab="group" onclick="switchTab('group')">小组均分</div>
   <div class="tab" data-tab="progress" onclick="switchTab('progress')">本周进步</div>
 </div>
-<div style="text-align:center;font-size:13px;color:#9b8db0;margin:-10px 0 8px">💡 点击学生卡片即可课堂加分 / 扣分（需管理密码或已解锁）</div>
+<div style="text-align:center;font-size:13px;color:#9b8db0;margin:-10px 0 8px">💡 点击学生卡片即可课堂加分 / 扣分（无需密码；锁屏时需先解锁）</div>
 <div id="content"></div>
 
 <div class="qs-mask" id="qsMask">
@@ -92,13 +92,7 @@
       <div><b id="qsName"></b><span id="qsMeta"></span></div>
       <button class="qs-close" type="button" onclick="closeQuickScore()">✕</button>
     </div>
-    <div class="qs-auth" id="qsAuth">
-      <span>请输入管理密码以启用课堂加分：</span>
-      <input type="password" id="qsPwd" placeholder="管理密码（默认 1234）" autocomplete="off">
-      <button class="upgrade-btn primary" type="button" onclick="qsLogin()">登录</button>
-      <span id="qsAuthMsg" style="color:#d94a4a;font-size:13px"></span>
-    </div>
-    <div class="qs-body" id="qsBody">
+    <div class="qs-body">
       <div class="qs-cats" id="qsCats"></div>
       <div class="qs-rules">
         <div class="qs-col"><h3>➕ 加分规则</h3><div id="qsPlus"></div></div>
@@ -207,12 +201,6 @@ function qsHeaders(){
   if(l) h['X-Lock-Token']=l;
   return h;
 }
-function qsUpdateAuth(){
-  const ok=!!(qsAdminToken()||qsLockToken());
-  document.getElementById('qsAuth').style.display=ok?'none':'flex';
-  document.getElementById('qsBody').style.display=ok?'block':'none';
-  if(ok) document.getElementById('qsAuthMsg').textContent='';
-}
 async function openQuickScore(id){
   try{
     const students=await (await fetch('/api/students')).json();
@@ -222,26 +210,12 @@ async function openQuickScore(id){
     document.getElementById('qsName').textContent=qsStudent.name;
     document.getElementById('qsMeta').textContent='当前 '+qsStudent.points+' 分 · 可用 '+qsStudent.available_points+' 分 · '+qsStudent.rank_title;
     document.getElementById('qsTip').textContent='';
-    qsUpdateAuth();
     qsRules=await (await fetch('/api/rules')).json();
     qsCat='全部';
     renderQsRules();
   }catch(e){console.error(e);}
 }
 function closeQuickScore(){ document.getElementById('qsMask').style.display='none'; }
-async function qsLogin(){
-  const pwd=document.getElementById('qsPwd').value.trim();
-  const msg=document.getElementById('qsAuthMsg');
-  if(!pwd){msg.textContent='请输入管理密码';return;}
-  try{
-    const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pwd})});
-    if(!r.ok){msg.textContent='密码错误，请重试';return;}
-    const j=await r.json();
-    try{sessionStorage.setItem('cp_admin_token',j.token);}catch(e){}
-    document.getElementById('qsPwd').value='';
-    qsUpdateAuth();
-  }catch(e){msg.textContent='登录失败：'+e.message;}
-}
 function renderQsRules(){
   const cats=['全部',...Array.from(new Set(qsRules.map(r=>r.category||'未分类')))];
   document.getElementById('qsCats').innerHTML=cats.map(c=>
@@ -270,8 +244,7 @@ async function postQuickScore(ruleName,delta,note){
       method:'POST',headers:qsHeaders(),
       body:JSON.stringify({rule_name:ruleName,delta,note,operator:'课堂加分'})
     });
-    if(r.status===401){tip.textContent='登录已失效，请重新输入管理密码';qsUpdateAuth();return;}
-    if(r.status===423){tip.textContent='已锁屏，请先解锁';return;}
+    if(r.status===401 || r.status===423){tip.textContent='已锁屏，请先点击导航「解锁」后再加分';return;}
     if(!r.ok){tip.textContent='操作失败（'+r.status+'）';return;}
     const s=await r.json();
     qsStudent=s;
@@ -281,7 +254,6 @@ async function postQuickScore(ruleName,delta,note){
   }catch(e){tip.textContent='操作失败：'+e.message;}
 }
 document.getElementById('qsMask').addEventListener('click',function(e){if(e.target===this)closeQuickScore();});
-document.getElementById('qsPwd').addEventListener('keydown',function(e){if(e.key==='Enter')qsLogin();});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeQuickScore();});
 </script>
 <!--NAV_JS-->

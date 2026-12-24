@@ -1,6 +1,6 @@
 [package]
 name = "class_points"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 
 # 服务主程序：class_points.exe（src/main.rs）

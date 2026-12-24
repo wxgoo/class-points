@@ -205,6 +205,12 @@ struct AdminPasswordReq {
     new_password: String,
 }
 
+#[derive(Deserialize)]
+struct AdminPasswordModeReq {
+    enabled: bool,
+    password: Option<String>,
+}
+
 #[derive(Serialize)]
 struct SettingsResp {
     class_name: String,
@@ -222,12 +228,25 @@ fn token_from_headers(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// 是否启用了管理密码（默认关闭：全站免密，锁屏作为临时保护）
+fn password_enabled(conn: &rusqlite::Connection) -> bool {
+    get_setting(conn, "admin_password_enabled", "0") == "1"
+}
+
 /// 校验会话是否有效
 fn is_authed(state: &AppState, headers: &HeaderMap) -> bool {
     match token_from_headers(headers) {
         Some(t) => state.admin_sessions.lock().unwrap().contains(&t),
         None => false,
     }
+}
+
+/// 管理操作是否放行：免密模式直接放行，否则需有效管理员会话
+fn admin_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    if !password_enabled(&state.db.lock().unwrap()) {
+        return true;
+    }
+    is_authed(state, headers)
 }
 
 /// 校验锁屏解锁令牌（与管理员会话分离）
@@ -277,9 +296,12 @@ async fn admin_auth_middleware(
         || (method == Method::GET && path == "/api/redemptions/active")
         || (method == Method::POST && matches!(
             path.as_str(),
-            // 学生扫码后的兑换 / 换头像 / 改宠物（加分仅限老师后台，不开放给学生）
+            // 学生扫码后的兑换，以及大屏点卡片直接课堂加减分（不需要密码；锁屏时仍会拦截）
             "/api/redeem"
         ))
+        || (method == Method::POST
+            && path.starts_with("/api/students/")
+            && path.ends_with("/add"))
         || (method == Method::POST && (path.ends_with("/avatar") || path.ends_with("/avatar/preset") || path.ends_with("/pet")
             || path.ends_with("/use_date") || path.ends_with("/use")))
         || method == Method::OPTIONS;
@@ -294,7 +316,7 @@ async fn admin_auth_middleware(
         let conn = state.db.lock().unwrap();
         get_setting(&conn, "screen_locked", "0") == "1"
     };
-    // 大屏「点卡片加分」允许用解锁令牌（仍需先解锁或输管理密码，学生无法随意加分）
+    // 大屏「点卡片加减分」平时免密码；锁屏期间需管理员会话或解锁令牌才能操作
     let quick_score = method == Method::POST
         && path.starts_with("/api/students/")
         && path.ends_with("/add");
@@ -305,12 +327,12 @@ async fn admin_auth_middleware(
         && method != Method::GET
         && method != Method::OPTIONS
         && !is_authed(&state, &headers)
-        && !(unlocked && quick_score)
+        && !unlocked
     {
         return StatusCode::LOCKED.into_response();
     }
 
-    if public || is_authed(&state, &headers) || (quick_score && unlocked) {
+    if public || admin_ok(&state, &headers) || (quick_score && unlocked) {
         next.run(req).await
     } else {
         StatusCode::UNAUTHORIZED.into_response()
@@ -748,8 +770,9 @@ async fn api_admin_login(
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let conn = _state.db.lock().unwrap();
     let expected = get_setting(&conn, "admin_password", DEFAULT_ADMIN_PASSWORD);
+    let enabled = password_enabled(&conn);
     drop(conn);
-    if req.password != expected {
+    if enabled && req.password != expected {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let token = new_session_token();
@@ -757,9 +780,36 @@ async fn api_admin_login(
     Ok(Json(serde_json::json!({ "ok": true, "token": token })))
 }
 
-/// 查询当前是否已登录（前端刷新页面时用）
+/// 查询当前是否已登录、是否启用管理密码（前端刷新页面时用）
 async fn api_admin_status(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "logged_in": is_authed(&state, &headers) }))
+    let enabled = password_enabled(&state.db.lock().unwrap());
+    Json(serde_json::json!({
+        "logged_in": !enabled || is_authed(&state, &headers),
+        "password_enabled": enabled
+    }))
+}
+
+/// 启用/关闭管理密码（默认免密；需提供当前管理密码以确认）
+async fn api_admin_password_mode(
+    State(state): State<AppState>,
+    Json(req): Json<AdminPasswordModeReq>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let expected = get_setting(&conn, "admin_password", DEFAULT_ADMIN_PASSWORD);
+    if req.password.unwrap_or_default() != expected {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('admin_password_enabled',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![if req.enabled { "1" } else { "0" }],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    drop(conn);
+    if !req.enabled {
+        state.admin_sessions.lock().unwrap().clear();
+    }
+    log_line(if req.enabled { "已启用管理密码" } else { "已关闭管理密码（全站免密）" });
+    Ok(Json(serde_json::json!({ "ok": true, "password_enabled": req.enabled })))
 }
 
 /// 修改管理密码
@@ -768,7 +818,7 @@ async fn api_admin_change_password(
     headers: HeaderMap,
     Json(req): Json<AdminPasswordReq>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    if !is_authed(&state, &headers) {
+    if !admin_ok(&state, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let new_pwd = req.new_password.trim().to_string();
@@ -802,10 +852,15 @@ async fn api_admin_reset_password(
         params![DEFAULT_ADMIN_PASSWORD],
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    conn.execute(
+        "INSERT INTO settings (key,value) VALUES ('admin_password_enabled','0') ON CONFLICT(key) DO UPDATE SET value='0'",
+        [],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     drop(conn);
-    // 重置后使所有已登录会话失效
+    // 重置后使所有已登录会话失效，并恢复免密模式
     state.admin_sessions.lock().unwrap().clear();
-    log_line("管理密码已在本机重置为默认密码");
+    log_line("管理密码已在本机重置为默认密码并恢复免密模式");
     Ok(Json(serde_json::json!({ "ok": true, "password": DEFAULT_ADMIN_PASSWORD })))
 }
 
@@ -916,7 +971,7 @@ async fn api_lock_settings(
     headers: HeaderMap,
     Json(req): Json<LockSettingsReq>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    if !is_authed(&state, &headers) {
+    if !admin_ok(&state, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let lock_pwd = req.lock_password.trim();
@@ -939,7 +994,7 @@ async fn api_backup_export(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    if !is_authed(&state, &headers) {
+    if !admin_ok(&state, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let mut data = serde_json::Map::new();
@@ -971,7 +1026,7 @@ async fn api_backup_import(
     headers: HeaderMap,
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    if !is_authed(&state, &headers) {
+    if !admin_ok(&state, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     if req.get("format").and_then(|v| v.as_str()) != Some("classpoints_backup_v1") {
@@ -2401,6 +2456,7 @@ async fn run_server(mut shutdown_rx: watch::Receiver<bool>) {
         .route("/api/admin/login", post(api_admin_login))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/password", post(api_admin_change_password))
+        .route("/api/admin/password_mode", post(api_admin_password_mode))
         .route("/api/admin/reset_password", post(api_admin_reset_password))
         .route("/report", get(report_page))
         .route("/qr", get(qr_redirect))

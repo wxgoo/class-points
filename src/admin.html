@@ -47,15 +47,14 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
     <h3>🔑 忘记管理密码</h3>
     <p>为防学生误操作，仅允许在<strong>安装本程序的电脑本机</strong>重置密码；局域网内其他设备不能重置。</p>
     <div id="resetLocalPart">
-      <p>点击下方按钮，将管理密码恢复为默认值 <b>1234</b>。登录成功后请立即修改为自己容易记住的密码。</p>
-      <button onclick="doResetPwd()">本机一键重置为默认密码</button>
+      <p>点击下方按钮，将管理密码恢复为默认值 <b>1234</b> 并关闭管理密码（恢复全站免密），学生数据完整保留。</p>
+      <button onclick="doResetPwd()">本机一键重置并恢复免密</button>
     </div>
     <div id="resetRemotePart" style="display:none">
-      <p>当前是通过局域网地址访问，请回到安装程序的电脑，任选一种方式重置：</p>
-      <p><b>方式一：</b>在本机浏览器打开</p>
+      <p>当前是通过局域网地址访问，请回到安装程序的电脑本机重置：</p>
+      <p>在本机浏览器打开</p>
       <div class="code" id="localAdminUrl"></div>
-      <p>点「忘记管理密码？」→「本机一键重置」。</p>
-      <p><b>方式二：</b>右键屏幕右下角托盘图标 →「重置管理密码（默认 1234）」，或在本机运行 <code>setup.exe --reset-password</code>。</p>
+      <p>点「忘记管理密码？」→「本机一键重置并恢复免密」。</p>
       <button onclick="copyLocalUrl()">复制本机地址</button>
     </div>
     <div id="resetMsg"></div>
@@ -142,7 +141,14 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 </div>
 
 <div class="card">
-  <h2>🔒 修改管理密码</h2>
+  <h2>🔒 管理密码（可选）</h2>
+  <div id="pwdModeTip" style="font-size:13px;color:#7a6a90;margin-bottom:10px"></div>
+  <input id="modePwd" type="text" placeholder="当前管理密码（默认 1234）" autocomplete="off" spellcheck="false"
+         style="width:210px;-webkit-text-security:disc;text-security:disc" data-lpignore="true">
+  <button onclick="togglePwdMode(true)">启用管理密码</button>
+  <button onclick="togglePwdMode(false)">关闭管理密码（免密）</button>
+  <span id="modeTip" style="color:#ff6b9d;font-weight:bold"></span>
+  <div style="border-top:1px dashed #ffd6e0;margin:12px 0"></div>
   <input id="oldPwd" type="text" placeholder="当前密码" autocomplete="off" spellcheck="false"
          style="width:150px;-webkit-text-security:disc;text-security:disc" data-lpignore="true">
   <input id="newPwd" type="text" placeholder="新密码" autocomplete="off" spellcheck="false"
@@ -174,7 +180,8 @@ input,select{padding:8px;border:2px solid #d9c9f0;border-radius:999px;margin:2px
 
 <script>
 // ---------- 登录鉴权 ----------
-let adminToken = ''; // 只存内存：关闭/刷新页面即失效，每次打开都要重新输入密码
+let adminToken = ''; // 只存内存：关闭/刷新页面即失效
+let passwordEnabled = false; // 默认全站免密，可在下方卡片按需开启管理密码
 function authHeaders(extra){
   const h = Object.assign({}, extra||{});
   if(adminToken) h['X-Admin-Token'] = adminToken;
@@ -184,7 +191,7 @@ async function apiFetch(url, opt){
   opt = opt || {};
   opt.headers = authHeaders(opt.headers);
   const r = await fetch(url, opt);
-  if(r.status === 401){ showLogin('登录已过期，请重新输入'); throw new Error('unauthorized'); }
+  if(r.status === 401 && passwordEnabled){ showLogin('登录已过期，请重新输入'); throw new Error('unauthorized'); }
   return r;
 }
 function showLogin(msg){
@@ -243,8 +250,40 @@ function copyLocalUrl(){
 }
 document.getElementById('adminPwd').addEventListener('keydown',e=>{ if(e.key==='Enter') doLogin(); });
 async function boot(){
-  // 每次打开后台都必须输密码，不自动沿用任何历史登录状态
-  showLogin();
+  try{
+    const r=await fetch('/api/admin/status');
+    const j=await r.json();
+    passwordEnabled=!!j.password_enabled;
+    if(!passwordEnabled || j.logged_in){
+      document.getElementById('loginMask').style.display='none';
+      updatePwdModeTip();
+      loadAll();
+    }else{
+      showLogin();
+    }
+  }catch(e){ showLogin('无法连接服务，请稍后重试'); }
+}
+function updatePwdModeTip(){
+  const el=document.getElementById('pwdModeTip');
+  if(!el)return;
+  el.textContent=passwordEnabled
+    ? '当前：已启用管理密码（管理后台需登录，锁屏保护仍有效）'
+    : '当前：全站免密（日常操作无需密码；离开讲台可用顶部「🔒 锁屏」临时保护）';
+}
+async function togglePwdMode(enabled){
+  const pwd=document.getElementById('modePwd').value;
+  const tip=document.getElementById('modeTip');
+  if(!pwd){tip.textContent='请输入当前管理密码（默认 1234）';return;}
+  try{
+    const r=await fetch('/api/admin/password_mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled,password:pwd})});
+    if(!r.ok){tip.textContent='密码错误，操作失败';return;}
+    passwordEnabled=enabled;
+    document.getElementById('modePwd').value='';
+    tip.textContent=enabled?'已启用管理密码 ✓':'已关闭管理密码，全站免密 ✓';
+    updatePwdModeTip();
+    if(enabled) showLogin('已启用管理密码，请登录后继续');
+    setTimeout(()=>{tip.textContent='';},3000);
+  }catch(e){tip.textContent='操作失败：'+e.message;}
 }
 
 let students=[];
