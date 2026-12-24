@@ -101,6 +101,13 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 .lg-check{width:15px;height:15px;vertical-align:-2px;cursor:pointer}
 .lg-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 8px;border-bottom:1px dashed #eee;font-size:13px;color:#5a3d7a}
 .lg-bulk button{font-size:13px;padding:6px 14px;margin:0}
+#semMask{position:fixed;inset:0;z-index:9500;display:none;align-items:center;justify-content:center;background:rgba(40,25,70,.5);padding:16px}
+#semMask .box{background:#fff;border:4px solid #ffd6e8;border-radius:24px;padding:18px 22px;max-width:580px;width:100%;max-height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.25)}
+#semMask .sem-body{overflow:auto;padding-right:4px}
+.sem-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:10px;background:#faf6ff;border:1px solid #efe4fb;margin-top:6px;font-size:13px}
+.sem-row.cur{background:#fff6fb;border-color:#ffd6e8}
+.sem-row .sem-nm{font-weight:bold;color:#4a3d5c;font-size:14px}
+.sem-row .sem-stats{margin-left:auto;color:#8a7aa0;font-size:12px}
 .cls-box{margin-top:10px;padding:10px 12px;background:#faf6ff;border:1px dashed #e0d0f5;border-radius:12px;font-size:13px}
 .cls-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;background:#fff;border:1px solid #f0e6fa;margin-top:6px}
 .cls-row.cur{background:#fff6fb;border-color:#ffd6e8}
@@ -196,6 +203,17 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
     <button onclick="importStudents()">导入名单</button>
     <span id="importTip" style="color:#ff6b9d;font-weight:bold"></span>
   </div>
+</div>
+
+<div class="card">
+  <h2>🎒 学期管理 <span style="font-size:13px;color:#8a7aa0;font-weight:normal">（开学季一键开启新学期；徽章、毕业次数、宠物满级记录与历史记录永久保留）</span></h2>
+  <div class="toolbar">
+    <span>当前学期：<b id="semCurName">—</b></span>
+    <span class="sub" id="semCurInfo"></span>
+    <button onclick="openNewSemester()">🎒 开启新学期</button>
+  </div>
+  <div id="semList" style="margin-top:6px"></div>
+  <div class="sub" style="margin-top:6px">📊 开启新学期时自动归档上一学期的总分、记录条数与人数；在「积分报表」页与「记录抽屉」里可切换学期查看历史明细。</div>
 </div>
 
 <div class="card">
@@ -358,6 +376,7 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
 <aside id="logDrawer">
   <div class="drawer-head"><b>📋 加减分记录</b><button class="drawer-x" type="button" onclick="closeLogDrawer()">✕</button></div>
   <div class="drawer-filters">
+    <select id="lgSem" title="按学期筛选（默认本学期）"><option value="current">本学期</option><option value="all">全部学期</option></select>
     <select id="lgStudent" title="按学生筛选"><option value="">全部学生</option></select>
     <select id="lgKind" title="按类型筛选">
       <option value="">全部类型</option>
@@ -391,6 +410,30 @@ button.export{background:#4caf82;box-shadow:0 3px 0 #378662}
       <button type="button" onclick="importRewardPresets()">导入所选分类</button>
       <button type="button" class="plain" onclick="closeRewardPreset()">关闭</button>
       <span id="rpTip"></span>
+    </div>
+  </div>
+</div>
+
+<!-- 开启新学期弹窗 -->
+<div id="semMask" onclick="if(event.target===this)closeNewSemester()">
+  <div class="box">
+    <div class="pm-head"><b>🎒 开启新学期</b><span class="sub" id="semOldLine"></span></div>
+    <div class="sem-body">
+      <div style="margin-bottom:8px"><label>新学期名称：</label><br>
+        <input id="semNewName" maxlength="30" placeholder="如：2026-2027 第一学期 / 三年级上" style="width:100%;box-sizing:border-box"></div>
+      <div style="background:#fff7e6;border:2px dashed #ffd166;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.85">
+        <b>开启后：</b><br>
+        • 本班学生<b>本学期积分清零</b>，重新站在同一起跑线（历史记录保留，可在记录抽屉切换学期查看）<br>
+        • <b>永久保留</b>：荣誉徽章、毕业次数与毕业记录、宠物满级记录；规则库与奖品库不变<br>
+        <label style="display:block;margin-top:4px"><input type="checkbox" id="semResetAvail"> 同时清空「可用积分」（兑换余额，学生用它兑换奖品）</label>
+        <label style="display:block"><input type="checkbox" id="semResetPet"> 宠物等级从 Lv.1 重新养（开启新一轮宠物周期；不勾选则保留当前宠物与等级继续养）</label>
+      </div>
+      <div class="sub" style="margin-top:8px">⚠️ 开启后不可撤销。建议先在「更多设置 → 数据备份与恢复」导出一次整库备份。</div>
+    </div>
+    <div class="pm-foot">
+      <button type="button" class="plain" onclick="closeNewSemester()">取消</button>
+      <button type="button" onclick="confirmNewSemester()">确认开启新学期</button>
+      <span id="semTip" style="color:#ff6b9d;font-weight:bold;font-size:13px"></span>
     </div>
   </div>
 </div>
@@ -521,14 +564,14 @@ async function loadStudents(){
   if(sel){const cur=sel.value; sel.innerHTML='<option value="">全部学生</option>'+students.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join(''); sel.value=cur;}
   // 名单管理表格
   document.getElementById('stuTable').innerHTML=students.length?(
-    '<table><tr><th style="width:28px"><input type="checkbox" id="checkAll" onchange="toggleAllStudents(this.checked)" title="全选"></th><th>头像</th><th>姓名</th><th>学号</th><th>分组</th><th>当前积分</th><th>宠物 / 等级</th><th>操作</th></tr>'+
+    '<table><tr><th style="width:28px"><input type="checkbox" id="checkAll" onchange="toggleAllStudents(this.checked)" title="全选"></th><th>头像</th><th>姓名</th><th>学号</th><th>分组</th><th>本学期积分 / 累计</th><th>宠物 / 等级</th><th>操作</th></tr>'+
     list.map(s=>`<tr>
       <td><input type="checkbox" class="stu-check" value="${s.id}" onchange="updatePicked()"></td>
       <td><img src="${esc(s.avatar_url)}" onerror="this.src='/static/avatars/default.png'" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #ffd166"></td>
       <td><input id="n_${s.id}" value="${esc(s.name)}" style="width:100px"></td>
       <td><input id="no_${s.id}" value="${esc(s.student_no)}" style="width:120px"></td>
       <td><input id="g_${s.id}" value="${esc(s.group_name)}" style="width:100px"></td>
-      <td>${s.points}</td>
+      <td>${s.points}<div style="font-size:11px;color:#9b8db0">累计 ${s.total_points||0}</div></td>
       <td style="font-size:12px;color:#5a3d7a">${esc(s.pet.pet_name||'')||'我的宠物'}${s.grad_count>0?' 🎓×'+s.grad_count:''}<br><span style="color:#9b8db0">Lv.${s.pet.level} · ${Math.round(s.pet.progress*100)}%</span></td>
       <td><button onclick="saveStudent(${s.id})">保存</button><button onclick="delStudent(${s.id})">删除</button></td>
     </tr>`).join('')+'</table>'
@@ -938,6 +981,8 @@ function updateLgPicked(){
 // ---------- 记录侧滑抽屉 ----------
 function logFilters(){
   const p=new URLSearchParams();
+  const sem=document.getElementById('lgSem');
+  if(sem && sem.value) p.set('semester_id',sem.value);
   const sid=document.getElementById('lgStudent').value; if(sid)p.set('student_id',sid);
   const kind=document.getElementById('lgKind').value; if(kind)p.set('kind',kind);
   const from=document.getElementById('lgFrom').value; if(from)p.set('from',from);
@@ -963,12 +1008,18 @@ async function loadDrawerLogs(){
   try{
     const r=await apiFetch('/api/logs?'+p.toString());
     const logs=await r.json();
-    document.getElementById('lgCount').textContent='共 '+logs.length+' 条（抽屉最多显示 500 条；导出 CSV 会导出全部匹配记录）';
-    const valid=logs.filter(l=>!l.undone).length;
+    const semSel=document.getElementById('lgSem'); const semVal=semSel?semSel.value:'current';
+    const semLabel=(semSel&&semSel.selectedOptions[0])?semSel.selectedOptions[0].textContent:'本学期';
+    const undoable=logs.filter(l=>!l.undone && l.semester_id===semCurId);
+    document.getElementById('lgCount').textContent='【'+semLabel+'】共 '+logs.length+' 条（抽屉最多显示 500 条；导出 CSV 会导出全部匹配记录）'
+      +(semVal==='current'||semVal===String(semCurId)?'；其中有效 '+undoable.length+' 条可勾选撤回':'；历史学期记录仅供查看，不可撤回');
     document.getElementById('lgList').innerHTML=logs.length?'<table><tr><th style="width:26px"></th><th>时间</th><th>学生</th><th>操作人</th><th>项目</th><th>分值</th><th>备注</th><th>操作</th></tr>'+
-      logs.map(l=>`<tr><td>${l.undone?'':'<input type="checkbox" class="lg-check lg-row" value="'+l.id+'" onchange="updateLgPicked()">'}</td><td>${l.created_at}</td><td>${esc(l.student_name)}</td><td>${esc(l.operator)||'-'}</td><td>${esc(l.rule_name)}</td><td style="font-weight:bold;color:${l.delta>=0?'#2e8b47':'#d94a4a'}">${l.delta>0?'+':''}${l.delta}</td><td>${esc(l.note)}</td><td>${l.undone?'已撤销':'<button onclick="undoLog('+l.id+')">撤销</button>'}</td></tr>`).join('')+'</table>'
+      logs.map(l=>{
+        const canUndo=!l.undone && l.semester_id===semCurId;
+        const op=l.undone?'已撤销':(canUndo?'<button onclick="undoLog('+l.id+')">撤销</button>':'<span class="sub" title="已归档的旧学期记录不可撤回">历史学期</span>');
+        return `<tr><td>${canUndo?'<input type="checkbox" class="lg-check lg-row" value="'+l.id+'" onchange="updateLgPicked()">':''}</td><td>${l.created_at}</td><td>${esc(l.student_name)}</td><td>${esc(l.operator)||'-'}</td><td>${esc(l.rule_name)}</td><td style="font-weight:bold;color:${l.delta>=0?'#2e8b47':'#d94a4a'}">${l.delta>0?'+':''}${l.delta}</td><td>${esc(l.note)}</td><td>${op}</td></tr>`;
+      }).join('')+'</table>'
       :'<div style="color:#888;padding:24px;text-align:center">没有符合条件的记录</div>';
-    document.getElementById('lgCount').textContent+='；其中有效 '+valid+' 条可勾选撤回';
     const top=document.getElementById('lgAll'); if(top)top.checked=false;
     updateLgPicked();
   }catch(e){ console.error(e); }
@@ -989,7 +1040,79 @@ document.addEventListener('keydown',e=>{
   closeLogDrawer();
   const rpm=document.getElementById('rewardPresetMask');
   if(rpm && rpm.style.display==='flex')closeRewardPreset();
+  const sm=document.getElementById('semMask');
+  if(sm && sm.style.display==='flex')closeNewSemester();
 });
+
+// ---------- 学期管理：开启新学期 / 学期归档统计 / 重命名 ----------
+let semList=[], semCurId=0;
+async function loadSemesters(){
+  try{
+    const d=await (await apiFetch('/api/semesters')).json();
+    semList=d.list||[]; semCurId=(d.current&&d.current.id)||0;
+    const cur=d.current||{};
+    const nm=document.getElementById('semCurName'); if(nm)nm.textContent=cur.name||'—';
+    const cRow=semList.find(x=>x.is_current);
+    const ci=document.getElementById('semCurInfo');
+    if(ci&&cRow)ci.textContent='（'+String(cRow.started_at||'').slice(0,10)+' 开始 · '+cRow.students+' 名学生 · 加分 +'+cRow.plus+' / 扣分 '+cRow.minus+' · '+cRow.log_count+' 条有效记录）';
+    const el=document.getElementById('semList');
+    if(el)el.innerHTML=semList.map(s=>`<div class="sem-row${s.is_current?' cur':''}">
+      <span class="sem-nm">${s.is_current?'✅ ':''}${esc(s.name)}</span>
+      <span class="sub">${String(s.started_at||'').slice(0,10)}${s.ended_at?' ~ '+String(s.ended_at).slice(0,10):' 起（当前）'}</span>
+      <span class="sem-stats">👥 ${s.students} 人 · 加分 +${s.plus} / 扣分 ${s.minus} · 记录 ${s.log_count} 条</span>
+      <button class="plain" onclick="renameSemesterPrompt(${s.id})">重命名</button>
+    </div>`).join('');
+    const sel=document.getElementById('lgSem');
+    if(sel){
+      const prev=sel.value||'current';
+      sel.innerHTML='<option value="current">本学期</option><option value="all">全部学期</option>'+semList.map(s=>`<option value="${s.id}">${esc(s.name)}${s.is_current?'（当前）':''}</option>`).join('');
+      sel.value=[...sel.options].some(o=>o.value===prev)?prev:'current';
+    }
+  }catch(e){}
+}
+function nextSemesterDefaultName(curName){
+  if(curName && /第一学期$/.test(curName)) return curName.replace(/第一学期$/,'第二学期');
+  const now=new Date(), y=now.getFullYear(), m=now.getMonth()+1;
+  if(m>=9)return `${y}-${y+1} 第一学期`;
+  if(m===1)return `${y-1}-${y} 第一学期`;
+  return `${y-1}-${y} 第二学期`;
+}
+function openNewSemester(){
+  const cur=semList.find(x=>x.is_current)||{};
+  document.getElementById('semOldLine').textContent='当前学期：'+(cur.name||'—');
+  document.getElementById('semNewName').value=nextSemesterDefaultName(cur.name||'');
+  document.getElementById('semResetAvail').checked=false;
+  document.getElementById('semResetPet').checked=false;
+  document.getElementById('semTip').textContent='';
+  document.getElementById('semMask').style.display='flex';
+  setTimeout(()=>{const i=document.getElementById('semNewName'); i.focus(); i.select();},30);
+}
+function closeNewSemester(){document.getElementById('semMask').style.display='none';}
+async function confirmNewSemester(){
+  const name=document.getElementById('semNewName').value.trim();
+  if(!name){alert('请填写新学期名称');return;}
+  const reset_available=document.getElementById('semResetAvail').checked;
+  const reset_pet_level=document.getElementById('semResetPet').checked;
+  const cur=semList.find(x=>x.is_current)||{};
+  const msg='确定开启新学期「'+name+'」？\n\n• 本班（'+(cur.students||0)+' 人）本学期积分清零'+(reset_available?'，可用积分（兑换余额）清零':'，可用积分保留')+(reset_pet_level?'，宠物等级从 Lv.1 重新养':'，保留当前宠物与等级')+'\n• 徽章、毕业记录、历史记录全部保留\n\n开启后不可撤销。';
+  if(!confirm(msg))return;
+  const tip=document.getElementById('semTip');
+  try{
+    const r=await apiFetch('/api/semesters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,reset_available,reset_pet_level})});
+    if(!r.ok){tip.textContent='开启失败：请检查名称';return;}
+    alert('已开启新学期「'+name+'」，本学期积分重新开始计算。');
+    location.reload();
+  }catch(e){tip.textContent='开启失败：'+e.message;}
+}
+async function renameSemesterPrompt(id){
+  const s=semList.find(x=>x.id===id); if(!s)return;
+  const v=prompt('重命名学期「'+s.name+'」为：',s.name);
+  if(v===null)return;
+  const name=v.trim(); if(!name||name===s.name)return;
+  const r=await apiFetch('/api/semesters/'+id+'/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+  if(!r.ok){alert('重命名失败');return;}
+  loadSemesters();
+}
 
 // ---------- 自动锁屏设置 ----------
 async function loadAutoLock(){
@@ -1094,7 +1217,7 @@ async function importBackup(input){
   input.value='';
 }
 function loadAll(){
-  loadStudents();loadClassName();loadClasses();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();loadAutoLock();
+  loadStudents();loadClassName();loadClasses();loadSemesters();loadRules();loadRewards();loadLogs();loadDeleted();loadRedemptions();loadThresholds();loadAutoLock();
   if(location.hash==='#logs') setTimeout(openLogDrawer,400);
   if(!batchPetCatalog){
     fetch('/api/pet_options').then(r=>r.json()).then(d=>{

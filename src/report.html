@@ -18,22 +18,41 @@ td,th{padding:8px;border-bottom:1px dashed #e6dcf5;text-align:left}
 
 <div class="container">
 <div class="card">
-  <h2><span id="classNameReport">班级</span> · 积分周报 / 月报</h2>
-  <div class="tabs">
+  <h2><span id="classNameReport">班级</span> · 积分报表</h2>
+  <div class="tabs" style="align-items:center;flex-wrap:wrap">
+    <select id="semSel" onchange="onSemChange()" title="选择学期" style="padding:8px 14px;border-radius:999px;border:2px solid #ffd6e8;font-weight:bold;color:#5a3d7a"></select>
     <div class="tab active" data-r="week" onclick="setRange('week')">本周</div>
     <div class="tab" data-r="month" onclick="setRange('month')">本月</div>
     <div class="tab" data-r="all" onclick="setRange('all')">全部</div>
+    <span id="semRangeHint" class="sub" style="color:#8a7aa0;font-size:13px"></span>
   </div>
   <table id="tbl"></table>
 </div>
 </div>
 <script>
-let range='week';
+let range='week', semId=0, curSemId=0;
 function setRange(r){range=r;document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('active',e.dataset.r===r));load();}
+function onSemChange(){
+  semId=+document.getElementById('semSel').value||0;
+  const hist=semId && semId!==curSemId;
+  document.querySelectorAll('.tab').forEach(e=>{e.style.opacity=hist?'.35':'1'; e.style.pointerEvents=hist?'none':'auto';});
+  document.getElementById('semRangeHint').textContent=hist?'（历史学期：显示整学期统计）':'';
+  load();
+}
+async function loadSems(){
+  try{
+    const d=await (await fetch('/api/semesters')).json();
+    curSemId=(d.current&&d.current.id)||0;
+    const list=d.list||[];
+    const sel=document.getElementById('semSel');
+    sel.innerHTML=list.map(s=>`<option value="${s.id}">${s.name}${s.is_current?'（当前）':''}</option>`).join('');
+    if(list.length){sel.value=curSemId; semId=curSemId;}
+  }catch(e){}
+}
 async function load(){
-  const rows=await (await fetch('/api/report?range='+range)).json();
+  const rows=await (await fetch('/api/report?range='+range+'&semester_id='+semId)).json();
   document.getElementById('tbl').innerHTML=
-    '<tr><th>学生</th><th>学号</th><th>小组</th><th>段位</th><th>区间变化</th><th>加分次数</th><th>扣分次数</th><th>主要加分来源</th><th>当前总分</th></tr>'+
+    '<tr><th>学生</th><th>学号</th><th>小组</th><th>段位</th><th>区间变化</th><th>加分次数</th><th>扣分次数</th><th>主要加分来源</th><th>学期积分</th></tr>'+
     rows.map(r=>`<tr>
       <td>${r.name}</td><td>${r.student_no}</td><td>${r.group_name}</td><td>${r.rank_title}</td>
       <td class="${r.total_delta>=0?'pos':'neg'}">${r.total_delta>0?'+':''}${r.total_delta}</td>
@@ -47,5 +66,5 @@ async function loadClassName(){
     if(r.class_name && r.class_name!=='班级积分') document.getElementById('classNameReport').textContent=r.class_name;
   }catch(e){}
 }
-loadClassName();load();
+loadClassName();loadSems().then(load);
 </script><!--NAV_JS--><script src="/static/site_qr.js"></script></body></html>

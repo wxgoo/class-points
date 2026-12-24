@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 当前程序版本（与 Cargo.toml version 及 Gitee Release tag vX.Y.Z 对应）
-pub const APP_VERSION: &str = "1.3.1";
+pub const APP_VERSION: &str = "1.4.0";
 /// Gitee 公开仓库
 pub const GITEE_REPO: &str = "wxgoo/class-points";
 const GITEE_API_LATEST: &str = "https://gitee.com/api/v5/repos/wxgoo/class-points/releases/latest";

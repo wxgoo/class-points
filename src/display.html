@@ -212,7 +212,7 @@ function renderHonor(){
     return `<div class="card" onclick="openQuickScore(${s.id})" title="点击课堂加分 / 扣分">
       <img class="avatar" src="${s.avatar_url}" onerror="this.src='/static/avatars/default.png'">
       <div class="name">${s.name}</div>
-      <div class="no">学号 ${s.student_no} · ${s.group_name}</div>
+      <div class="no">学号 ${s.student_no} · ${s.group_name} · 累计 ${s.total_points??s.points}</div>
       <div class="points">${s.points}</div>
       <div class="pet-box">
         <div class="pet-wrap">${s.pet_svg}</div>
@@ -227,7 +227,7 @@ function renderHonor(){
   const totalBadges=all.reduce((a,s)=>a+(s.badges||[]).length,0);
   document.getElementById('content').innerHTML=
     `<div class="honor-filters">${chips}</div>
-     <div class="honor-summary">🏅 共 ${all.length} 位同学 · 已颁发 ${totalBadges} 枚徽章 · 🎓 已毕业 ${grad.length} 人（累计 ${all.reduce((a,s)=>a+(s.grad_count||0),0)} 次）</div>
+     <div class="honor-summary">📚 ${honorData.semester_name?honorData.semester_name+' · ':''}🏅 共 ${all.length} 位同学 · 已颁发 ${totalBadges} 枚徽章 · 🎓 已毕业 ${grad.length} 人（累计 ${all.reduce((a,s)=>a+(s.grad_count||0),0)} 次）</div>
      <div class="grid">${cards.join('')||'<div style="grid-column:1/-1;color:#9b8db0;text-align:center;padding:24px">这一栏还没有同学达成，继续加油！</div>'}</div>`;
   fitGrid();
 }
